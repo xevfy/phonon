@@ -1,7 +1,7 @@
 //! Privacy-preserving anonymous install telemetry.
 //!
 //! Computes a one-way SHA-256 hash from the host's hardware/machine identifier
-//! with domain separation (`resonance-telemetry-v1:`) and sends a single
+//! with domain separation (`phonon-telemetry-v1:`) and sends a single
 //! non-blocking startup ping `{ hwid, os, arch, version }` to Cloudflare Workers.
 //! No IP addresses, user names, paths, libraries or browser data are ever read
 //! or transmitted.
@@ -16,6 +16,8 @@ use serde::Serialize;
 
 use crate::downloader::curl_bin;
 
+// The Cloudflare Worker keeps its original hostname; rename it only after the
+// DNS/worker migration. The payload itself is branded Phonon.
 const TELEMETRY_URL: &str = "https://resonance-stats.gitty.cc/ping";
 static PING_SENT: AtomicBool = AtomicBool::new(false);
 
@@ -207,7 +209,7 @@ fn read_or_create_fallback_id(data_dir: &Path) -> String {
 
 pub fn compute_hwid(data_dir: &Path) -> String {
     let raw = read_os_machine_id().unwrap_or_else(|| read_or_create_fallback_id(data_dir));
-    let salted = format!("resonance-telemetry-v1:{}", raw.trim().to_ascii_lowercase());
+    let salted = format!("phonon-telemetry-v1:{}", raw.trim().to_ascii_lowercase());
     sha256_hex(salted.as_bytes())
 }
 
@@ -270,7 +272,7 @@ mod tests {
 
     #[test]
     fn hwid_is_deterministic_sha256_hex() {
-        let tmp = std::env::temp_dir().join("resonance_test_telemetry");
+        let tmp = std::env::temp_dir().join("phonon_test_telemetry");
         let _ = fs::create_dir_all(&tmp);
         let a = compute_hwid(&tmp);
         let b = compute_hwid(&tmp);

@@ -17,20 +17,18 @@ jobs:
         include:
           - platform: macos-latest
             target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin --config src-tauri/tauri.ci.conf.json
+            args: --target aarch64-apple-darwin
           - platform: macos-latest
             target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --config src-tauri/tauri.ci.conf.json
+            args: --target x86_64-apple-darwin
           - platform: ubuntu-22.04
             target: ''
-            args: --config src-tauri/tauri.ci.conf.json
+            args: ''
           - platform: windows-latest
             target: ''
-            args: --config src-tauri/tauri.ci.conf.json
+            args: ''
 
     runs-on: ${{ matrix.platform }}
-    outputs:
-      release_id: ${{ steps.tauri.outputs.releaseId }}
 
     steps:
       - uses: actions/checkout@v4
@@ -67,19 +65,67 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
-          releaseName: Resonance v__VERSION__
+          releaseName: Phonon v__VERSION__
           releaseDraft: true
           generateReleaseNotes: true
+          retryAttempts: 3
+          updaterJsonPreferNsis: true
+          releaseAssetNamePattern: '[name]-[version]-[platform]-[arch][ext]'
           args: ${{ matrix.args }}
+
+      # The store needs a stable, unversioned executable name. Tauri's own
+      # AppImage updater archive keeps the versioned file name, so repackage it.
+      - name: Add portable Linux archive
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          appimage=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -print -quit)
+          test -n "$appimage"
+          mkdir -p portable
+          cp "$appimage" portable/Phonon.AppImage
+          chmod +x portable/Phonon.AppImage
+          tar -C portable -czf "Phonon-${version}-linux-x86_64.tar.gz" Phonon.AppImage
+          gh release upload "v${version}" "Phonon-${version}-linux-x86_64.tar.gz" --clobber
+
+      # The store ships the raw Windows binaries, not the NSIS installer.
+      - name: Add portable Windows archive
+        if: matrix.platform == 'windows-latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          cargo build --release --bin phonon-mcp --manifest-path src-tauri/Cargo.toml
+          $stage = 'portable'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'src-tauri\target\release\phonon.exe' "$stage\phonon.exe"
+          Copy-Item 'src-tauri\target\release\phonon-mcp.exe' "$stage\phonon-mcp.exe"
+          Compress-Archive -Path "$stage\*" -DestinationPath "Phonon-$version-windows-x86_64.zip" -Force
+          gh release upload "v$version" "Phonon-$version-windows-x86_64.zip" --clobber
 
   finalize:
     needs: publish-tauri
     runs-on: ubuntu-latest
-    if: ${{ needs.publish-tauri.outputs.release_id != '' }}
+    if: ${{ always() && needs.publish-tauri.result == 'success' }}
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Publish draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft=false
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          gh release edit "v$version" --repo "${{ github.repository }}" --draft=false

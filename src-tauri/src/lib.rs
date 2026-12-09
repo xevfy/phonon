@@ -1,4 +1,4 @@
-//! Resonance — a local music player.
+//! Phonon — a local music player.
 //!
 //! The Rust side owns everything the webview should not: walking the library,
 //! parsing audio tags, extracting cover art, and persisting playlists. The
@@ -69,6 +69,93 @@ impl AppState {
             settings: store.data.settings.clone(),
         }
     }
+}
+
+/// Bundle identifier used before the app was renamed to Phonon.
+const LEGACY_IDENTIFIER: &str = "com.resonance.player";
+
+/// Old app data directory for the pre-rename Resonance build.
+fn legacy_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")?;
+        return Some(
+            PathBuf::from(home)
+                .join("Library/Application Support")
+                .join(LEGACY_IDENTIFIER),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let appdata = std::env::var_os("APPDATA")?;
+        return Some(PathBuf::from(appdata).join(LEGACY_IDENTIFIER));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })?;
+        return Some(base.join(LEGACY_IDENTIFIER));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+fn copy_dir_contents(from: &Path, to: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        // Never follow symlinks: a hostile link could point outside the data dir.
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        if file_type.is_dir() {
+            fs::create_dir_all(&target)?;
+            copy_dir_contents(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Move the library/settings from the old Resonance data directory once.
+///
+/// The old directory is left in place so a rollback to a Resonance build still
+/// works. The store reader also understands the legacy file name, so a failed
+/// copy never loses data.
+fn migrate_legacy_data(data_dir: &Path) {
+    if data_dir.join("phonon.json").is_file() || data_dir.join("resonance.json").is_file() {
+        return;
+    }
+
+    let Some(legacy) = legacy_data_dir() else {
+        return;
+    };
+    if !legacy.is_dir() || legacy == data_dir {
+        return;
+    }
+
+    if fs::create_dir_all(data_dir).is_err() {
+        return;
+    }
+    let _ = copy_dir_contents(&legacy, data_dir);
+}
+
+/// Whether the running binary lives inside Lattice's managed apps directory.
+#[tauri::command]
+fn lattice_managed() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let path = exe.to_string_lossy().replace('\\', "/");
+    path.contains("/Applications/Lattice/")
+        || path.contains("/AppData/Local/Lattice/apps/")
+        || path.contains("/.local/share/lattice/apps/")
 }
 
 /// Write every panic (message, location and backtrace) to a bounded log file.
@@ -636,7 +723,7 @@ fn import_media(
                 app.path()
                     .audio_dir()
                     .unwrap_or_else(|_| PathBuf::from("/tmp"))
-                    .join("Resonance")
+                    .join("Phonon")
             }
         }
     };
@@ -1129,6 +1216,7 @@ pub fn run() {
     builder
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
+            migrate_legacy_data(&data_dir);
             install_panic_logger(&data_dir);
             let cache_dir = app.path().app_cache_dir()?;
             let covers_dir = cache_dir.join("covers");
@@ -1187,8 +1275,9 @@ pub fn run() {
             install_dependencies,
             search_remote,
             cancel_import,
-            import_media
+            import_media,
+            lattice_managed
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Resonance");
+        .expect("error while running Phonon");
 }

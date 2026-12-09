@@ -40,6 +40,7 @@ const NOISE_ALBUM_TITLES = new Set([
   'мне нравится (youtube music)',
   'liked music',
   'youtube music liked',
+  'phonon',
   'resonance',
   'downloads',
   'imported',
@@ -441,7 +442,7 @@ function emptyLibrary(ctx: Ctx): string {
     <div class="empty">
       <div class="empty-badge">${icon('graphic_eq')}</div>
       <h2>Библиотека пуста</h2>
-      <p class="ts-body-medium">Добавь папку с музыкой — Resonance прочитает теги, найдёт обложки и соберёт альбомы автоматически.</p>
+      <p class="ts-body-medium">Добавь папку с музыкой — Phonon прочитает теги, найдёт обложки и соберёт альбомы автоматически.</p>
       <div class="empty-actions">
         <md-filled-button data-act="add-folder">
           <md-icon slot="icon">folder_open</md-icon>
@@ -1149,10 +1150,12 @@ export function settingsView(ctx: Ctx): string {
         <div class="panel-head">${icon('system_update_alt')}<span class="panel-title">Обновления</span></div>
         ${(() => {
           const u = ctx.updater;
-          const verLine = `Resonance v${esc(ctx.appVersion)} · Rust · Tauri 2 · Material Design 3`;
+          const verLine = `Phonon v${esc(ctx.appVersion)} · Rust · Tauri 2 · Material Design 3`;
           let statusTxt = 'Проверка не выполнялась';
           let statusCls = 'muted';
-          if (u.status === 'checking') statusTxt = 'Проверяю обновления на GitHub…';
+          if (u.managed) {
+            statusTxt = 'Установлено через Lattice: обновления ставит магазин';
+          } else if (u.status === 'checking') statusTxt = 'Проверяю обновления на GitHub…';
           else if (u.status === 'available' && u.latestVersion) {
             statusTxt = `Доступна новая версия v${u.latestVersion}`;
             statusCls = 'deps-ok-txt';
@@ -1171,15 +1174,17 @@ export function settingsView(ctx: Ctx): string {
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                   ${
-                    u.status === 'available'
-                      ? `<md-filled-button data-act="open-update">
-                          <md-icon slot="icon">download</md-icon>
-                          Установить v${esc(u.latestVersion ?? '')}
-                        </md-filled-button>`
-                      : `<md-filled-tonal-button data-act="check-update" ${u.status === 'checking' ? 'disabled' : ''}>
-                          <md-icon slot="icon">refresh</md-icon>
-                          ${u.status === 'checking' ? 'Проверяю…' : 'Проверить обновления'}
-                        </md-filled-tonal-button>`
+                    u.managed
+                      ? `<span class="ts-label-medium muted">Обновления через Lattice</span>`
+                      : u.status === 'available'
+                        ? `<md-filled-button data-act="open-update">
+                            <md-icon slot="icon">download</md-icon>
+                            Установить v${esc(u.latestVersion ?? '')}
+                          </md-filled-button>`
+                        : `<md-filled-tonal-button data-act="check-update" ${u.status === 'checking' ? 'disabled' : ''}>
+                            <md-icon slot="icon">refresh</md-icon>
+                            ${u.status === 'checking' ? 'Проверяю…' : 'Проверить обновления'}
+                          </md-filled-tonal-button>`
                   }
                 </div>
               </div>
@@ -1187,9 +1192,19 @@ export function settingsView(ctx: Ctx): string {
               <div class="dsp-row">
                 <div>
                   <div class="ts-label-large">Автоматическая проверка обновлений</div>
-                  <div class="ts-body-small muted">Фоновый запрос подписанного latest.json на GitHub Releases при запуске</div>
+                  <div class="ts-body-small muted">
+                    ${
+                      u.managed
+                        ? 'Не используется: обновления и откат выполняет Lattice'
+                        : 'Фоновый запрос подписанного latest.json на GitHub Releases при запуске'
+                    }
+                  </div>
                 </div>
-                <md-filter-chip label="${u.autoCheck ? 'Включена' : 'Выключена'}" data-act="toggle-auto-update" ${u.autoCheck ? 'selected' : ''}></md-filter-chip>
+                ${
+                  u.managed
+                    ? `<span class="ts-label-medium muted">Lattice</span>`
+                    : `<md-filter-chip label="${u.autoCheck ? 'Включена' : 'Выключена'}" data-act="toggle-auto-update" ${u.autoCheck ? 'selected' : ''}></md-filter-chip>`
+                }
               </div>
             </div>`;
         })()}

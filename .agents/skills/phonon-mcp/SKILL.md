@@ -1,23 +1,23 @@
 ---
-name: resonance-mcp
+name: phonon-mcp
 description: >-
-  Use this skill when the user wants to inspect or manage their Resonance music
-  library through the `resonance` MCP server: search tracks, read or edit audio
+  Use this skill when the user wants to inspect or manage their Phonon music
+  library through the `phonon` MCP server: search tracks, read or edit audio
   tags, find lyrics, check favourites, build or edit playlists, export .m3u8,
-  rescan the library, or connect the `resonance-mcp` stdio server to Antigravity.
+  rescan the library, or connect the `phonon-mcp` stdio server to Antigravity.
 ---
 
-# Resonance MCP
+# Phonon MCP
 
-Resonance ships a local **stdio MCP server** named `resonance`. It reads the
-same library the desktop app uses (folders + `resonance.json` in
-`com.resonance.player` app data) and exposes it as MCP tools. No network.
+Phonon ships a local **stdio MCP server** named `phonon`. It reads the
+same library the desktop app uses (folders + `phonon.json` in
+`com.phonon.player` app data) and exposes it as MCP tools. No network.
 
 ## 1. Build the server
 
 ```bash
-cargo build --release --bin resonance-mcp --manifest-path src-tauri/Cargo.toml
-# binary: src-tauri/target/release/resonance-mcp
+cargo build --release --bin phonon-mcp --manifest-path src-tauri/Cargo.toml
+# binary: src-tauri/target/release/phonon-mcp
 ```
 
 ## 2. Register it in Antigravity
@@ -31,8 +31,8 @@ fill in the absolute binary path and add it to your Antigravity MCP config.
 ```json
 {
   "mcpServers": {
-    "resonance": {
-      "command": "/absolute/path/to/resonance/src-tauri/target/release/resonance-mcp",
+    "phonon": {
+      "command": "/absolute/path/to/phonon/src-tauri/target/release/phonon-mcp",
       "args": [],
       "env": {}
     }
@@ -40,14 +40,15 @@ fill in the absolute binary path and add it to your Antigravity MCP config.
 }
 ```
 
-Or use the CLI: `agy mcp add resonance /absolute/path/to/resonance-mcp`, then
+Or use the CLI: `agy mcp add phonon /absolute/path/to/phonon-mcp`, then
 `agy mcp list`. Restart Antigravity / reload MCP after editing config.
 
-Optional env: `RESONANCE_DATA_DIR`, `RESONANCE_CACHE_DIR`,
-`RESONANCE_COVERS_DIR`, `RESONANCE_LYRICS_DIR`. Point `RESONANCE_DATA_DIR` at
+Optional env: `PHONON_DATA_DIR`, `PHONON_CACHE_DIR`,
+`PHONON_COVERS_DIR`, `PHONON_LYRICS_DIR` (the old `RESONANCE_*` names still
+work). Point `PHONON_DATA_DIR` at
 the app data dir only if auto-detection fails (macOS:
-`~/Library/Application Support/com.resonance.player`, Windows:
-`%APPDATA%\com.resonance.player`, Linux: `~/.local/share/com.resonance.player`).
+`~/Library/Application Support/com.phonon.player`, Windows:
+`%APPDATA%\com.phonon.player`, Linux: `~/.local/share/com.phonon.player`).
 
 Verify: call `library_status`. If `trackCount` is 0, call `rescan`; if
 `folders` is empty, the user hasn't added music folders in the app yet.
@@ -73,7 +74,7 @@ Verify: call `library_status`. If `trackCount` is 0, call `rescan`; if
   trackNo?}` — **rewrites tags inside the user's audio file**. Omitted fields
   keep current values; `genre`/`year`/`trackNo` `null` clears. Confirm with the
   user before bulk tag edits; never edit without an explicit ask.
-- `toggle_favorite` `{path}` — flips favourite in Resonance's store, not file.
+- `toggle_favorite` `{path}` — flips favourite in Phonon's store, not file.
 - `create_playlist` `{name, tracks?}`, `rename_playlist` `{id,name}`,
   `add_to_playlist` `{id,tracks}`, `remove_from_playlist` `{id,track}`,
   `delete_playlist` `{id}` — `delete_playlist` removes only the playlist entry,
@@ -90,7 +91,7 @@ Verify: call `library_status`. If `trackCount` is 0, call `rescan`; if
 - Tool errors come back as `isError: true`, not transport failures. Read the
   message, fix arguments, retry once.
 - **Single-writer caution.** The desktop app keeps its own in-memory store and
-  rewrites `resonance.json`. Mutations from MCP are safe when the app is
+  rewrites `phonon.json`. Mutations from MCP are safe when the app is
   closed; if the app is open, prefer read-only calls, or warn the user that app
   changes may overwrite MCP changes (and vice versa). Never run two mutating
   MCP calls concurrently.
@@ -98,5 +99,5 @@ Verify: call `library_status`. If `trackCount` is 0, call `rescan`; if
   does not delete files but is still irreversible in-app.
 - `export_playlist_m3u` writes a file; choose a non-existing `dest` or confirm
   overwriting.
-- The store file `resonance.json` is rewritten atomically; don't hand-edit it
+- The store file `phonon.json` is rewritten atomically; don't hand-edit it
   while the app or this server runs.

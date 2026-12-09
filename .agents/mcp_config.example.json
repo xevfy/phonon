@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "resonance": {
-      "command": "/absolute/path/to/resonance/src-tauri/target/release/resonance-mcp",
+    "phonon": {
+      "command": "/absolute/path/to/phonon/src-tauri/target/release/phonon-mcp",
       "args": [],
       "env": {}
     }

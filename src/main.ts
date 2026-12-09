@@ -1,3 +1,8 @@
+// Must stay first: it rewrites legacy `resonance.*` keys before other modules
+// evaluate their localStorage-backed constants.
+import './storage';
+import phononLogo from './assets/phonon-logo.png';
+
 import '@fontsource-variable/roboto';
 import 'material-symbols/rounded.css';
 import './styles.css';
@@ -122,8 +127,8 @@ interface AppState {
   draggingSeek: boolean;
 }
 
-const SAVED_TRACK_SORT = localStorage.getItem('resonance.trackSort') as TrackSort | null;
-const SAVED_ALBUM_SORT = localStorage.getItem('resonance.albumSort') as AlbumSort | null;
+const SAVED_TRACK_SORT = localStorage.getItem('phonon.trackSort') as TrackSort | null;
+const SAVED_ALBUM_SORT = localStorage.getItem('phonon.albumSort') as AlbumSort | null;
 
 const state: AppState = {
   tracks: [],
@@ -192,7 +197,7 @@ function shell(): void {
     <div class="app">
       <div class="ambient" id="ambient" aria-hidden="true"></div>
       <aside class="rail" id="rail" data-tauri-drag-region>
-        <div class="rail-brand" title="Resonance">${icon('graphic_eq')}</div>
+        <div class="rail-brand" title="Phonon"><img src="${phononLogo}" alt="" /></div>
         <div id="rail-nav"></div>
         <div class="rail-spacer"></div>
         <button class="rail-item" data-act="nav" data-view="settings" id="rail-settings">
@@ -2692,11 +2697,11 @@ document.addEventListener('change', (event) => {
     requestAnimationFrame(() => {
       if (kind === 'tracks') {
         state.trackSort = value as TrackSort;
-        localStorage.setItem('resonance.trackSort', state.trackSort);
+        localStorage.setItem('phonon.trackSort', state.trackSort);
         refreshTracksContent();
       } else if (kind === 'albums') {
         state.albumSort = value as AlbumSort;
-        localStorage.setItem('resonance.albumSort', state.albumSort);
+        localStorage.setItem('phonon.albumSort', state.albumSort);
         refreshAlbumsContent();
       }
     });
@@ -3493,7 +3498,7 @@ async function openDepsSetupFlow(opts: { firstRun?: boolean; onComplete?: () => 
   const initial = await api.downloaderStatus().catch(emptyDownloaderStatus);
   state.downloader = initial;
 
-  const headline = opts.firstRun ? 'Подготовка Resonance' : 'Компоненты загрузки';
+  const headline = opts.firstRun ? 'Подготовка Phonon' : 'Компоненты загрузки';
   const body = `
     <div class="deps-modal">
       <div class="deps-hero">
@@ -3575,7 +3580,7 @@ async function openDepsSetupFlow(opts: { firstRun?: boolean; onComplete?: () => 
   skipBtn.addEventListener('click', () => {
     if (depsInstalling) return;
     if (opts.firstRun && !currentStatus.allReady) {
-      localStorage.setItem('resonance.depsSkipped', '1');
+      localStorage.setItem('phonon.depsSkipped', '1');
     }
     void node.close('skip');
   });
@@ -3584,7 +3589,7 @@ async function openDepsSetupFlow(opts: { firstRun?: boolean; onComplete?: () => 
     if (depsInstalling) return;
     const reinstall = currentStatus.allReady;
     depsInstalling = true;
-    localStorage.removeItem('resonance.depsSkipped');
+    localStorage.removeItem('phonon.depsSkipped');
     goBtn.setAttribute('disabled', '');
     skipBtn.setAttribute('disabled', '');
     errEl.hidden = true;
@@ -3660,9 +3665,9 @@ async function openImportFlow(): Promise<void> {
   state.downloader = st;
   let targetDir = state.settings.folders[0] ?? '';
 
-  const savedFormat = localStorage.getItem('resonance.import.format') || 'mp3';
-  const savedDupMode = (localStorage.getItem('resonance.import.dupMode') || 'skip') as DuplicateMode;
-  const savedCookie = localStorage.getItem('resonance.import.cookies');
+  const savedFormat = localStorage.getItem('phonon.import.format') || 'mp3';
+  const savedDupMode = (localStorage.getItem('phonon.import.dupMode') || 'skip') as DuplicateMode;
+  const savedCookie = localStorage.getItem('phonon.import.cookies');
   const defaultCookie =
     savedCookie !== null ? savedCookie : st.browsers.length > 0 ? 'auto' : '';
 
@@ -3730,8 +3735,8 @@ async function openImportFlow(): Promise<void> {
         </div>
         <label class="tag-field">
           <span>Папка</span>
-          <button type="button" class="imp-dir-btn truncate" id="imp-dir" title="${esc(targetDir || '~/Music/Resonance')}">
-            ${esc(targetDir ? targetDir.split('/').pop() || targetDir : 'Music/Resonance')}
+          <button type="button" class="imp-dir-btn truncate" id="imp-dir" title="${esc(targetDir || '~/Music/Phonon')}">
+            ${esc(targetDir ? targetDir.split('/').pop() || targetDir : 'Music/Phonon')}
           </button>
         </label>
       </div>
@@ -3810,9 +3815,9 @@ async function openImportFlow(): Promise<void> {
   inputEl.addEventListener('input', () => {
     importLastQuery = inputEl.value;
   });
-  fmtEl.addEventListener('change', () => localStorage.setItem('resonance.import.format', fmtEl.value));
-  cookiesEl.addEventListener('change', () => localStorage.setItem('resonance.import.cookies', cookiesEl.value));
-  dupEl.addEventListener('change', () => localStorage.setItem('resonance.import.dupMode', dupEl.value));
+  fmtEl.addEventListener('change', () => localStorage.setItem('phonon.import.format', fmtEl.value));
+  cookiesEl.addEventListener('change', () => localStorage.setItem('phonon.import.cookies', cookiesEl.value));
+  dupEl.addEventListener('change', () => localStorage.setItem('phonon.import.dupMode', dupEl.value));
 
   cookieFileBtn.addEventListener('click', async () => {
     const picked = await api.pickCookies();
@@ -3827,7 +3832,7 @@ async function openImportFlow(): Promise<void> {
       cookiesEl.appendChild(opt);
     }
     cookiesEl.value = val;
-    localStorage.setItem('resonance.import.cookies', val);
+    localStorage.setItem('phonon.import.cookies', val);
   });
 
   node.querySelector('[data-dlg="close"]')?.addEventListener('click', () => void node.close('close'));
@@ -4034,7 +4039,7 @@ async function boot(): Promise<void> {
     void api.downloaderStatus().then((st) => {
       state.downloader = st;
       if (state.view.kind === 'settings') renderView(false);
-      if (!st.allReady && localStorage.getItem('resonance.depsSkipped') !== '1') {
+      if (!st.allReady && localStorage.getItem('phonon.depsSkipped') !== '1') {
         void openDepsSetupFlow({ firstRun: true });
       }
     });

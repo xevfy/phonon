@@ -737,7 +737,7 @@ fn export_netscape_cookies(spec: &str) -> Result<TempCookieFile, String> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = std::env::temp_dir().join(format!(
-        "resonance_ck_{}_{nonce}_{seq}.txt",
+        "phonon_ck_{}_{nonce}_{seq}.txt",
         std::process::id()
     ));
 
@@ -784,7 +784,7 @@ fn export_netscape_cookies(spec: &str) -> Result<TempCookieFile, String> {
     // Standalone yt-dlp binary fallback (no external Python needed):
     // yt-dlp loads `--cookies-from-browser` into its jar and saves back to `--cookies` on exit.
     let dummy_html = std::env::temp_dir().join(format!(
-        "resonance_ck_dummy_{}_{nonce}_{seq}.html",
+        "phonon_ck_dummy_{}_{nonce}_{seq}.html",
         std::process::id()
     ));
     let _ = fs::write(&dummy_html, "<html></html>");
@@ -2087,7 +2087,7 @@ fn curl_lrclib(params: &[(&str, &str)]) -> Result<Vec<LrclibCandidate>, String> 
         "--max-time",
         "12",
         "-H",
-        "User-Agent: Resonance/0.1.0",
+        "User-Agent: Phonon/0.1.0",
         "https://lrclib.net/api/search",
     ]);
     for (k, v) in params {
@@ -2618,7 +2618,7 @@ pub fn install_dependencies(app: &AppHandle, reinstall: bool) -> Result<Download
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let work = TempWorkDir(
-        std::env::temp_dir().join(format!("resonance_deps_{}_{nonce}", std::process::id())),
+        std::env::temp_dir().join(format!("phonon_deps_{}_{nonce}", std::process::id())),
     );
     fs::create_dir_all(&work.0).map_err(|e| e.to_string())?;
 
@@ -2958,10 +2958,10 @@ mod tests {
     #[test]
     fn mismatch_detects_missing_cover_duration_and_ratio() {
         let dir = std::env::temp_dir();
-        let rect_cov = dir.join("resonance_test_rect.png");
+        let rect_cov = dir.join("phonon_test_rect.png");
         fs::write(&rect_cov, png_header(1280, 720)).unwrap();
 
-        let sq_cov = dir.join("resonance_test_sq.png");
+        let sq_cov = dir.join("phonon_test_sq.png");
         fs::write(&sq_cov, png_header(500, 500)).unwrap();
 
         // Missing cover + duration drift -> mismatch

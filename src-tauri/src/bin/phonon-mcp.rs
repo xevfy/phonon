@@ -1,20 +1,22 @@
-//! resonance-mcp — a stdio MCP (Model Context Protocol) server for Resonance.
+//! phonon-mcp — a stdio MCP (Model Context Protocol) server for Phonon.
 //!
 //! Exposes the local music library — tracks, tags, lyrics, favourites,
 //! playlists — to AI agents such as Antigravity. Speaks JSON-RPC 2.0 over
 //! newline-delimited stdio (MCP "stdio" transport). No network access.
 //!
-//! The server reads the same `resonance.json` store the app writes
-//! (`<app_data_dir>/com.resonance.player`, override with `RESONANCE_DATA_DIR`)
+//! The server reads the same `phonon.json` store the app writes
+//! (`<app_data_dir>/com.phonon.player`, override with `PHONON_DATA_DIR`)
 //! and scans the same library folders. Tracks are re-scanned at startup; call
 //! the `rescan` tool after adding files. Store changes are applied atomically;
-//! stop the Resonance app or avoid concurrent writes while mutating.
+//! stop the Phonon app or avoid concurrent writes while mutating.
 //!
 //! Environment:
-//!   RESONANCE_DATA_DIR    app data directory (where `resonance.json` lives)
-//!   RESONANCE_CACHE_DIR   cache directory (covers/lyrics cache)
-//!   RESONANCE_COVERS_DIR  cover cache directory
-//!   RESONANCE_LYRICS_DIR  lyrics cache directory
+//!   PHONON_DATA_DIR    app data directory (where `phonon.json` lives)
+//!   PHONON_CACHE_DIR   cache directory (covers/lyrics cache)
+//!   PHONON_COVERS_DIR  cover cache directory
+//!   PHONON_LYRICS_DIR  lyrics cache directory
+//!
+//! The old `RESONANCE_*` names are still accepted for compatibility.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -22,15 +24,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use resonance_lib::library;
-use resonance_lib::model::{TagUpdate, Track};
-use resonance_lib::store::Store;
+use phonon_lib::library;
+use phonon_lib::model::{TagUpdate, Track};
+use phonon_lib::store::Store;
 
-const SERVER_NAME: &str = "resonance";
+const SERVER_NAME: &str = "phonon";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 /// Tauri bundle identifier — app data lives under a directory with this name.
-const IDENTIFIER: &str = "com.resonance.player";
+const IDENTIFIER: &str = "com.phonon.player";
+/// Pre-rename identifier, kept so the MCP can read data before the app migrates it.
+const LEGACY_IDENTIFIER: &str = "com.resonance.player";
 const MAX_LIMIT: usize = 500;
 const DEFAULT_LIMIT: usize = 50;
 
@@ -123,10 +127,10 @@ impl Server {
     fn new() -> Self {
         let data_dir = data_dir();
         let cache_dir = cache_dir();
-        let covers_dir = std::env::var_os("RESONANCE_COVERS_DIR")
+        let covers_dir = env_first("PHONON_COVERS_DIR", "RESONANCE_COVERS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| cache_dir.join("covers"));
-        let lyrics_dir = std::env::var_os("RESONANCE_LYRICS_DIR")
+        let lyrics_dir = env_first("PHONON_LYRICS_DIR", "RESONANCE_LYRICS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| cache_dir.join("lyrics"));
         let _ = std::fs::create_dir_all(&covers_dir);
@@ -152,7 +156,7 @@ impl Server {
             "protocolVersion": requested.unwrap_or(DEFAULT_PROTOCOL_VERSION),
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
-            "instructions": "Resonance local music library. Track ids are absolute file paths. \
+            "instructions": "Phonon local music library. Track ids are absolute file paths. \
                 Playback itself happens inside the app; these tools cover library, tags, lyrics, \
                 favourites and playlists."
         })
@@ -260,7 +264,7 @@ impl Server {
             "server": SERVER_NAME,
             "version": SERVER_VERSION,
             "dataDir": self.data_dir.to_string_lossy(),
-            "storeFile": self.data_dir.join("resonance.json").to_string_lossy(),
+            "storeFile": store.file_path().to_string_lossy(),
             "folders": store.data.settings.folders,
             "trackCount": self.tracks.len(),
             "playlistCount": store.data.playlists.len(),
@@ -655,7 +659,7 @@ fn track_json(t: &Track) -> Value {
     })
 }
 
-fn playlist_json(p: &resonance_lib::model::Playlist) -> Value {
+fn playlist_json(p: &phonon_lib::model::Playlist) -> Value {
     json!({
         "id": p.id,
         "name": p.name,
@@ -762,50 +766,73 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn data_dir() -> PathBuf {
-    if let Some(custom) = std::env::var_os("RESONANCE_DATA_DIR")
-        && !custom.is_empty()
-    {
-        return PathBuf::from(custom);
-    }
+fn env_first(primary: &str, legacy: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(primary)
+        .or_else(|| std::env::var_os(legacy))
+        .filter(|value| !value.is_empty())
+}
+
+fn platform_data_dir(identifier: &str) -> PathBuf {
     if cfg!(target_os = "macos") {
         home_dir()
             .join("Library/Application Support")
-            .join(IDENTIFIER)
+            .join(identifier)
     } else if cfg!(target_os = "windows") {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(home_dir)
-            .join(IDENTIFIER)
+            .join(identifier)
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| home_dir().join(".local/share"))
-            .join(IDENTIFIER)
+            .join(identifier)
     }
 }
 
-fn cache_dir() -> PathBuf {
-    if let Some(custom) = std::env::var_os("RESONANCE_CACHE_DIR")
-        && !custom.is_empty()
-    {
-        return PathBuf::from(custom);
-    }
+fn platform_cache_dir(identifier: &str) -> PathBuf {
     if cfg!(target_os = "macos") {
-        home_dir().join("Library/Caches").join(IDENTIFIER)
+        home_dir().join("Library/Caches").join(identifier)
     } else if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(home_dir)
-            .join(IDENTIFIER)
+            .join(identifier)
     } else {
         std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| home_dir().join(".cache"))
-            .join(IDENTIFIER)
+            .join(identifier)
     }
+}
+
+fn data_dir() -> PathBuf {
+    if let Some(custom) = env_first("PHONON_DATA_DIR", "RESONANCE_DATA_DIR") {
+        return PathBuf::from(custom);
+    }
+
+    // The app migrates on first launch, but the MCP may start earlier.
+    let primary = platform_data_dir(IDENTIFIER);
+    if primary.is_dir() {
+        return primary;
+    }
+    let legacy = platform_data_dir(LEGACY_IDENTIFIER);
+    if legacy.is_dir() { legacy } else { primary }
+}
+
+fn cache_dir() -> PathBuf {
+    if let Some(custom) = env_first("PHONON_CACHE_DIR", "RESONANCE_CACHE_DIR") {
+        return PathBuf::from(custom);
+    }
+
+    let primary = platform_cache_dir(IDENTIFIER);
+    if primary.is_dir() {
+        return primary;
+    }
+    let legacy = platform_cache_dir(LEGACY_IDENTIFIER);
+    if legacy.is_dir() { legacy } else { primary }
 }
 
 // ---------------------------------------------------------------------------
@@ -820,7 +847,7 @@ fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "library_status",
-            "description": "Overview of the Resonance library: data directory, configured folders, counts of tracks/playlists/favourites. Call first to verify the server is connected.",
+            "description": "Overview of the Phonon library: data directory, configured folders, counts of tracks/playlists/favourites. Call first to verify the server is connected.",
             "inputSchema": { "type": "object", "properties": {}, "required": [] },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }),
@@ -921,7 +948,7 @@ fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "toggle_favorite",
-            "description": "Flip the favourite flag for a track (persisted in Resonance's store, not in the file).",
+            "description": "Flip the favourite flag for a track (persisted in Phonon's store, not in the file).",
             "inputSchema": { "type": "object", "properties": { "path": track_ref }, "required": ["path"] },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         }),

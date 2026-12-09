@@ -1,4 +1,5 @@
 import { getVersion } from '@tauri-apps/api/app';
+import { invoke } from '@tauri-apps/api/core';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { type DownloadEvent, type Update, check } from '@tauri-apps/plugin-updater';
 import { esc, snackbar } from './ui';
@@ -11,10 +12,12 @@ export interface UpdaterState {
   date: string | null;
   error: string | null;
   autoCheck: boolean;
+  /** Installed by Lattice, which owns updates and rollback. */
+  managed: boolean;
 }
 
-const AUTO_KEY = 'resonance.autoUpdate';
-const SKIP_KEY = 'resonance.skippedUpdate';
+const AUTO_KEY = 'phonon.autoUpdate';
+const SKIP_KEY = 'phonon.skippedUpdate';
 
 const state: UpdaterState = {
   status: 'idle',
@@ -24,6 +27,7 @@ const state: UpdaterState = {
   date: null,
   error: null,
   autoCheck: localStorage.getItem(AUTO_KEY) !== '0',
+  managed: false,
 };
 
 let cachedUpdate: Update | null = null;
@@ -50,6 +54,11 @@ export async function initUpdaterVersion(): Promise<string> {
     state.currentVersion = await getVersion();
   } catch {
     state.currentVersion = '0.1.0';
+  }
+  try {
+    state.managed = await invoke<boolean>('lattice_managed');
+  } catch {
+    state.managed = false;
   }
   notify();
   return state.currentVersion;
@@ -92,7 +101,7 @@ function explainCheckError(err: unknown): string {
 function explainInstallError(err: unknown): string {
   const msg = String(err ?? '');
   if (/read-only|cross-device|permission denied|os error 13|os error 30/i.test(msg)) {
-    return 'Нет прав на перезапись приложения. На macOS переместите Resonance.app в папку Программы (/Applications).';
+    return 'Нет прав на перезапись приложения. На macOS переместите Phonon.app в папку Программы (/Applications).';
   }
   return msg || 'Ошибка установки обновления';
 }
@@ -114,6 +123,14 @@ export async function checkForUpdate(
   if (inFlightCheck) {
     await inFlightCheck;
     return state.status === 'available';
+  }
+
+  if (state.managed) {
+    state.status = 'idle';
+    state.error = null;
+    notify();
+    if (!opts.silent) snackbar('Обновления устанавливает Lattice');
+    return false;
   }
 
   state.status = 'checking';
@@ -181,7 +198,7 @@ export function openUpdateDialog(): void {
   };
   node.classList.add('dialog-wide');
   node.innerHTML = `
-    <div slot="headline" class="ts-headline-small">Доступно обновление Resonance</div>
+    <div slot="headline" class="ts-headline-small">Доступно обновление Phonon</div>
     <div slot="content" class="dialog-body">
       <div class="deps-modal">
         <div class="upd-ver-row">

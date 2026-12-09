@@ -129,7 +129,7 @@ export async function searchLrclibCandidates(
   return valid;
 }
 
-const LYRIC_QUERY_STORAGE_KEY = 'resonance.lyricQueries';
+const LYRIC_QUERY_STORAGE_KEY = 'phonon.lyricQueries';
 
 function readSavedLyricQueries(): Record<string, { artist: string; title: string }> {
   try {

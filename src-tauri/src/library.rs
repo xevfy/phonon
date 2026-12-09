@@ -199,6 +199,7 @@ pub fn read_track(path: &Path, covers_dir: &Path) -> Option<Track> {
             lower_parent.as_str(),
             "music"
                 | "downloads"
+                | "phonon"
                 | "resonance"
                 | "liked music"
                 | "youtube music liked"

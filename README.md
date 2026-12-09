@@ -1,6 +1,8 @@
-# Resonance
+<p align="center"><img src="docs/logo.png" width="128" alt="Phonon logo" /></p>
 
-[![Build](https://github.com/xevfy/resonance/actions/workflows/build.yml/badge.svg)](https://github.com/xevfy/resonance/actions/workflows/build.yml)
+# Phonon
+
+[![Build](https://github.com/xevfy/phonon/actions/workflows/build.yml/badge.svg)](https://github.com/xevfy/phonon/actions/workflows/build.yml)
 
 Локальный десктопный плеер для macOS, Windows и Linux на **Rust + Tauri 2** с интерфейсом Material Design 3.
 
@@ -40,19 +42,19 @@
 
 ## Установка (macOS)
 
-Скачайте `.dmg` из [Releases](https://github.com/xevfy/resonance/releases) и перетащите `Resonance.app` в папку **Программы (`/Applications`)**.
+Скачайте `.dmg` из [Releases](https://github.com/xevfy/phonon/releases) и перетащите `Phonon.app` в папку **Программы (`/Applications`)**.
 
 Сборка подписана локальной ad-hoc подписью без платного сертификата Apple Developer ID, поэтому при первом запуске macOS Gatekeeper может заблокировать приложение. Открыть его нужно один раз через **ПКМ → Открыть** (или снять карантин командой):
 
 ```bash
-xattr -cr /Applications/Resonance.app
+xattr -cr /Applications/Phonon.app
 ```
 
-> Чтобы работало автообновление на macOS, `Resonance.app` должен лежать в `/Applications`, а не запускаться напрямую из смонтированного `.dmg`.
+> Чтобы работало автообновление на macOS, `Phonon.app` должен лежать в `/Applications`, а не запускаться напрямую из смонтированного `.dmg`.
 
 ## Диагностика
 
-Если плеер всё же упадёт, причина (сообщение, место и полный бэктрэйс) пишется в `~/Library/Application Support/com.resonance.player/panic.log` (на Windows — в `%APPDATA%\com.resonance.player\panic.log`, на Linux — в `~/.local/share/com.resonance.player/panic.log`). Паника в фоновой задаче не завершает приложение: она попадает в лог и отклоняет соответствующий вызов из интерфейса.
+Если плеер всё же упадёт, причина (сообщение, место и полный бэктрэйс) пишется в `~/Library/Application Support/com.phonon.player/panic.log` (на Windows — в `%APPDATA%\com.phonon.player\panic.log`, на Linux — в `~/.local/share/com.phonon.player/panic.log`). Паника в фоновой задаче не завершает приложение: она попадает в лог и отклоняет соответствующий вызов из интерфейса.
 
 ## Безопасность
 
@@ -81,9 +83,27 @@ cargo test --manifest-path src-tauri/Cargo.toml
 Workflow [.github/workflows/release.yml](.github/workflows/release.yml) собирает артефакты под macOS (ARM64 + Intel), Windows и Linux при пуше тега вида `v*` и публикует GitHub Release:
 
 1. Повысить версию в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml`.
-2. Поставить и запушить тег: `git tag v0.2.0 && git push origin v0.2.0`.
+2. Поставить и запушить тег: `git tag v0.3.0 && git push origin v0.3.0`.
 
-Сборки подписаны ad-hoc (без Apple Developer ID), поэтому macOS Gatekeeper может попросить открыть приложение через **ПКМ → Открыть**. Автообновление через `latest.json` в CI отключено; чтобы вернуть его, уберите `--config src-tauri/tauri.ci.conf.json` из workflow и добавьте секреты `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+Релиз содержит:
+
+- обычные установщики (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) и подписанный `latest.json` для standalone-апдейтера;
+- portable-архивы для магазина **Lattice**: macOS `.app.tar.gz`, Linux `.tar.gz` с `Phonon.AppImage`, Windows `.zip` с `phonon.exe` и `phonon-mcp.exe`.
+
+Сборки подписаны ad-hoc (без Apple Developer ID), поэтому macOS Gatekeeper может попросить открыть приложение через **ПКМ → Открыть**. Подпись обновлений задаётся секретами `TAURI_SIGNING_PRIVATE_KEY` и `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+## Установка через Lattice
+
+Если установить Phonon из [Lattice](https://github.com/xevfy/lattice), обновления и откат выполняет магазин:
+
+```bash
+lattice install phonon
+lattice update phonon
+```
+
+В этом режиме встроенный апдейтер отключается, чтобы две системы не перезаписывали приложение. При установке из GitHub Releases (`.dmg`/установщик) продолжает работать встроенный апдейтер, который проверяет подписанный `latest.json`.
+
+Данные из старой версии Resonance переносятся автоматически при первом запуске: `resonance.json` и каталог `com.resonance.player` читаются как legacy-источники. MCP-серверу по-прежнему можно передать старые переменные `RESONANCE_*`.
 
 ## Структура проекта
 
@@ -96,15 +116,15 @@ src-tauri/src/
   telemetry.rs       SHA-256 HWID и неблокирующий стартовый пинг
   store.rs           Атомарное хранение настроек, плейлистов и счётчиков в JSON
   model.rs           Общие структуры и санитайзер настроек
-  bin/resonance-mcp.rs  stdio MCP-сервер для AI-агентов (см. docs/mcp.md)
+  bin/phonon-mcp.rs  stdio MCP-сервер для AI-агентов (см. docs/mcp.md)
 worker/              Cloudflare Worker + D1 схема для обезличенного учёта установок
-.agents/             Кастомизации для Antigravity: скилл resonance-mcp + mcp-шаблон
+.agents/             Кастомизации для Antigravity: скилл phonon-mcp + mcp-шаблон
 ```
 
 ## MCP-сервер для AI-агентов
 
-`resonance-mcp` — локальный stdio MCP-сервер поверх той же библиотеки и store:
+`phonon-mcp` — локальный stdio MCP-сервер поверх той же библиотеки и store:
 поиск треков, чтение/правка тегов, тексты песен, избранное, плейлисты, экспорт
-`.m3u8`. Сборка, регистрация в **Antigravity** (`agy mcp add resonance …`) и
+`.m3u8`. Сборка, регистрация в **Antigravity** (`agy mcp add phonon …`) и
 полный список инструментов — в [docs/mcp.md](docs/mcp.md). Готовый скилл для
-агента: `.agents/skills/resonance-mcp/SKILL.md`.
+агента: `.agents/skills/phonon-mcp/SKILL.md`.

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Playlist, Settings, Track};
 
-const FILE_NAME: &str = "resonance.json";
+const FILE_NAME: &str = "phonon.json";
+/// Store file name used before the app was renamed from Resonance.
+const LEGACY_FILE_NAME: &str = "resonance.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -31,7 +33,15 @@ pub struct Store {
 impl Store {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(FILE_NAME);
-        let data = fs::read_to_string(&path)
+        let legacy_path = dir.join(LEGACY_FILE_NAME);
+        let read_path = if path.is_file() {
+            path.as_path()
+        } else if legacy_path.is_file() {
+            legacy_path.as_path()
+        } else {
+            path.as_path()
+        };
+        let data = fs::read_to_string(read_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Data>(&raw).ok())
             .map(|mut d| {
@@ -41,10 +51,17 @@ impl Store {
             .unwrap_or_default();
 
         Self {
+            // Saving always targets the new name, even when the data was read
+            // from the legacy Resonance file.
             path,
             data,
             tracks: Vec::new(),
         }
+    }
+
+    /// Path of the file that will be written by `save`.
+    pub fn file_path(&self) -> &Path {
+        &self.path
     }
 
     /// Write the document atomically: a half-written file would lose the whole

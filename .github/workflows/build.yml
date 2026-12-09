@@ -57,15 +57,15 @@ jobs:
         include:
           - platform: macos-latest
             bundles: app
-            artifact: Resonance-macos
+            artifact: Phonon-macos
             path: src-tauri/target/release/bundle/macos
           - platform: ubuntu-22.04
             bundles: appimage
-            artifact: Resonance-linux
+            artifact: Phonon-linux
             path: src-tauri/target/release/bundle/appimage
           - platform: windows-latest
             bundles: nsis
-            artifact: Resonance-windows
+            artifact: Phonon-windows
             path: src-tauri/target/release/bundle/nsis
 
     runs-on: ${{ matrix.platform }}

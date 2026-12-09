@@ -1,19 +1,19 @@
-# Resonance MCP server (`resonance-mcp`)
+# Phonon MCP server (`phonon-mcp`)
 
-Resonance ships a small **stdio [MCP](https://modelcontextprotocol.io) server**
+Phonon ships a small **stdio [MCP](https://modelcontextprotocol.io) server**
 so AI agents (Antigravity, Claude, etc.) can read and manage your local music
 library. It's a second binary in the same crate — no extra dependencies, no
 network.
 
 ```text
-src-tauri/src/bin/resonance-mcp.rs
+src-tauri/src/bin/phonon-mcp.rs
 ```
 
 ## Build
 
 ```bash
-cargo build --release --bin resonance-mcp --manifest-path src-tauri/Cargo.toml
-# -> src-tauri/target/release/resonance-mcp
+cargo build --release --bin phonon-mcp --manifest-path src-tauri/Cargo.toml
+# -> src-tauri/target/release/phonon-mcp
 ```
 
 (or `npm run tauri` builds the app; `cargo build` inside `src-tauri` builds both
@@ -27,8 +27,8 @@ or inside a plugin. Workspace template: `.agents/mcp_config.example.json`.
 ```json
 {
   "mcpServers": {
-    "resonance": {
-      "command": "/absolute/path/to/resonance/src-tauri/target/release/resonance-mcp",
+    "phonon": {
+      "command": "/absolute/path/to/phonon/src-tauri/target/release/phonon-mcp",
       "args": [],
       "env": {}
     }
@@ -39,31 +39,32 @@ or inside a plugin. Workspace template: `.agents/mcp_config.example.json`.
 CLI equivalent:
 
 ```bash
-agy mcp add resonance /absolute/path/to/resonance/src-tauri/target/release/resonance-mcp
+agy mcp add phonon /absolute/path/to/phonon/src-tauri/target/release/phonon-mcp
 agy mcp list
 ```
 
 Restart Antigravity (or reload MCP servers) after editing config. Then ask the
 agent to call `library_status`. A ready-made agent skill ships in
-`.agents/skills/resonance-mcp/SKILL.md`.
+`.agents/skills/phonon-mcp/SKILL.md`.
 
 ## Data it reads / writes
 
-- **Reads** `resonance.json` in the app data dir
-  (`com.resonance.player`: macOS `~/Library/Application Support/...`, Windows
+- **Reads** `phonon.json` in the app data dir
+  (`com.phonon.player`: macOS `~/Library/Application Support/...`, Windows
   `%APPDATA%\...`, Linux `~/.local/share/...`) and scans the configured
   `settings.folders`.
 - **Scans** audio with the same `library.rs` (WalkDir + lofty) the app uses;
   covers go to the app cache `covers/`, lyrics cache `lyrics/`.
-- **Mutations** write `resonance.json` atomically (same store the app uses).
+- **Mutations** write `phonon.json` atomically (same store the app uses).
 - **`update_tags` rewrites tags inside your audio files.**
 
-Override locations: `RESONANCE_DATA_DIR`, `RESONANCE_CACHE_DIR`,
-`RESONANCE_COVERS_DIR`, `RESONANCE_LYRICS_DIR`.
+Override locations: `PHONON_DATA_DIR`, `PHONON_CACHE_DIR`,
+`PHONON_COVERS_DIR`, `PHONON_LYRICS_DIR`. The old `RESONANCE_*` names are
+still accepted.
 
 ### Single-writer caution
 
-The app keeps an in-memory store and rewrites `resonance.json`. Close the app
+The app keeps an in-memory store and rewrites `phonon.json`. Close the app
 (or stick to read-only tools) when an agent makes changes; otherwise the app
 may overwrite MCP changes and vice versa.
 
@@ -84,7 +85,7 @@ transport errors. `structuredContent` mirrors the JSON text payload.
 `rename_playlist`, `delete_playlist`, `add_to_playlist`, `remove_from_playlist`,
 `export_playlist_m3u`.
 
-See `.agents/skills/resonance-mcp/SKILL.md` for argument shapes.
+See `.agents/skills/phonon-mcp/SKILL.md` for argument shapes.
 
 **Not exposed:** playback control. The webview owns Web Audio; the MCP server
 has no play/pause/seek. `record_play`, importers (`import_media`, yt-dlp),
@@ -96,5 +97,5 @@ settings editing, cover writing, and LRCLIB search are app-only for now.
 { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'; \
   printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'; \
   printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"library_status","arguments":{}}}'; \
-} | src-tauri/target/release/resonance-mcp
+} | src-tauri/target/release/phonon-mcp
 ```

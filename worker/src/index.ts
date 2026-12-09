@@ -115,7 +115,7 @@ function renderDashboard(s: StatsData): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Resonance · Статистика</title>
+<title>Phonon · Статистика</title>
 <style>
   :root { color-scheme: dark; --bg: #141218; --card: #211f26; --card2: #2b2930; --txt: #e6e0e9; --muted: #cac4d0; --acc: #d0bcff; --line: #49454f; }
   * { box-sizing: border-box; }
@@ -145,7 +145,7 @@ function renderDashboard(s: StatsData): string {
   <div class="wrap">
     <div class="head">
       <div>
-        <h1>Resonance · Статистика установок</h1>
+        <h1>Phonon · Статистика установок</h1>
         <div class="sub">Только уникальные SHA-256 HWID · без IP и логов</div>
       </div>
       <div class="actions">

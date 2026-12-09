@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "phonon": {
+      "command": "/absolute/path/to/phonon/src-tauri/target/release/phonon-mcp",
+      "args": [],
+      "env": {}
+    }
+  }
+}
