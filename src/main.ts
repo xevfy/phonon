@@ -26,6 +26,8 @@ import {
   type DownloaderStatus,
   type DuplicateMode,
   type ImportProgress,
+  type ListenSession,
+  type ListeningStats,
   type LyricsPayload,
   type Playlist,
   type Settings,
@@ -61,6 +63,7 @@ import {
   type Album,
   type AlbumSort,
   type Ctx,
+  type StatsRange,
   type TrackSort,
   albumIdOf,
   albumTracks,
@@ -82,6 +85,7 @@ import {
   playlistsView,
   settingsView,
   sortAlbums,
+  statsView,
   sortTracks,
   tracksBodyHtml,
   tracksView,
@@ -98,6 +102,7 @@ type View =
   | { kind: 'album'; id: string }
   | { kind: 'artist'; name: string }
   | { kind: 'favorites' }
+  | { kind: 'stats' }
   | { kind: 'playlists' }
   | { kind: 'playlist'; id: string }
   | { kind: 'settings' };
@@ -119,6 +124,9 @@ interface AppState {
   scanDone: number;
   scanTotal: number;
   loading: boolean;
+  stats: ListeningStats | null;
+  statsRange: StatsRange;
+  statsLoading: boolean;
   downloader: DownloaderStatus | null;
   appVersion: string;
   npOpen: boolean;
@@ -129,6 +137,7 @@ interface AppState {
 
 const SAVED_TRACK_SORT = localStorage.getItem('phonon.trackSort') as TrackSort | null;
 const SAVED_ALBUM_SORT = localStorage.getItem('phonon.albumSort') as AlbumSort | null;
+const SAVED_STATS_RANGE = localStorage.getItem('phonon.statsRange') as StatsRange | null;
 
 const state: AppState = {
   tracks: [],
@@ -168,6 +177,10 @@ const state: AppState = {
   scanDone: 0,
   scanTotal: 0,
   loading: true,
+  stats: null,
+  statsRange:
+    SAVED_STATS_RANGE && ['7d', '30d', 'all'].includes(SAVED_STATS_RANGE) ? SAVED_STATS_RANGE : '30d',
+  statsLoading: false,
   downloader: null,
   appVersion: '0.1.0',
   npOpen: false,
@@ -180,6 +193,130 @@ const player = new Player();
 const vibe = new VibeRenderer();
 
 // ---------------------------------------------------------------------------
+// Listening statistics
+// ---------------------------------------------------------------------------
+
+interface ListenSessionState {
+  id: string;
+  trackId: string;
+  startedAt: number;
+  listenedMs: number;
+  sentMs: number;
+  played: boolean;
+  sentPlayed: boolean;
+  lastTick: number;
+}
+
+let listenSession: ListenSessionState | null = null;
+let listenFlushAt = 0;
+let statsRequestSeq = 0;
+let statsRefreshTimer = 0;
+
+function newListenSessionId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `ls_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+function beginListenSession(track: Track): void {
+  listenSession = {
+    id: newListenSessionId(),
+    trackId: track.id,
+    startedAt: Date.now(),
+    listenedMs: 0,
+    sentMs: 0,
+    played: false,
+    sentPlayed: false,
+    lastTick: Date.now(),
+  };
+  listenFlushAt = Date.now();
+}
+
+async function flushListenSession(): Promise<void> {
+  const session = listenSession;
+  if (!session) return;
+  const listened = Math.round(session.listenedMs);
+  if (listened <= 0 && !session.played) return;
+  if (listened <= session.sentMs && (!session.played || session.sentPlayed)) return;
+  const payload: ListenSession = {
+    id: session.id,
+    trackId: session.trackId,
+    startedAt: session.startedAt,
+    listenedMs: listened,
+    played: session.played,
+  };
+  try {
+    await api.recordListen(payload);
+    if (listenSession?.id === session.id) {
+      listenSession.sentMs = Math.max(listenSession.sentMs, listened);
+      listenSession.sentPlayed ||= session.played;
+    }
+    scheduleStatsRefresh();
+  } catch {
+    // Keep the unsent total; the next flush retries with the same session id.
+  }
+}
+
+function scheduleStatsRefresh(): void {
+  if (state.view.kind !== 'stats') return;
+  window.clearTimeout(statsRefreshTimer);
+  statsRefreshTimer = window.setTimeout(() => {
+    void loadListeningStats();
+  }, 1200);
+}
+
+async function loadListeningStats(): Promise<void> {
+  const seq = ++statsRequestSeq;
+  state.statsLoading = true;
+  if (state.view.kind === 'stats') renderView(false);
+  try {
+    const stats = await api.listeningStats();
+    if (seq === statsRequestSeq) state.stats = stats;
+  } catch (error) {
+    console.error(error);
+  } finally {
+    if (seq === statsRequestSeq) {
+      state.statsLoading = false;
+      if (state.view.kind === 'stats') renderView(false);
+    }
+  }
+}
+
+function tickListenSession(): void {
+  const now = Date.now();
+  const track = player.current;
+  if (!track) {
+    if (listenSession) {
+      void flushListenSession();
+      listenSession = null;
+    }
+    return;
+  }
+  if (!player.playing) {
+    if (listenSession) listenSession.lastTick = now;
+    return;
+  }
+  if (!listenSession || listenSession.trackId !== track.id) {
+    if (listenSession) void flushListenSession();
+    beginListenSession(track);
+  }
+  const session = listenSession;
+  if (!session) return;
+  // A sleeping laptop can starve the interval; never credit a huge gap.
+  const delta = Math.min(5_000, Math.max(0, now - session.lastTick));
+  session.lastTick = now;
+  session.listenedMs += delta;
+  if (now - listenFlushAt >= 15_000) {
+    listenFlushAt = now;
+    void flushListenSession();
+  }
+}
+
+window.setInterval(tickListenSession, 1_000);
+
+// ---------------------------------------------------------------------------
 // Shell
 // ---------------------------------------------------------------------------
 
@@ -189,6 +326,7 @@ const NAV_ITEMS: { view: View; icon: string; label: string }[] = [
   { view: { kind: 'albums' }, icon: 'album', label: 'Альбомы' },
   { view: { kind: 'playlists' }, icon: 'queue_music', label: 'Плейлисты' },
   { view: { kind: 'favorites' }, icon: 'favorite', label: 'Избранное' },
+  { view: { kind: 'stats' }, icon: 'insights', label: 'Статистика' },
 ];
 
 function shell(): void {
@@ -312,6 +450,9 @@ function ctx(): Ctx {
     loading: state.loading,
     downloader: state.downloader,
     appVersion: state.appVersion,
+    stats: state.stats,
+    statsRange: state.statsRange,
+    statsLoading: state.statsLoading,
     updater: getUpdaterState(),
     currentId: player.current?.id ?? null,
     playing: player.playing,
@@ -346,6 +487,7 @@ const TOPBAR_TITLES: Record<string, { title: string; sub: string; search: boolea
   albums: { title: 'Альбомы', sub: '', search: true },
   favorites: { title: 'Избранное', sub: '', search: true },
   playlists: { title: 'Плейлисты', sub: '', search: true },
+  stats: { title: 'Статистика', sub: 'Как и что ты слушаешь', search: false },
   settings: { title: 'Настройки', sub: '', search: false },
 };
 
@@ -623,6 +765,8 @@ function viewHtml(): string {
       return artistView(context, state.view.name);
     case 'favorites':
       return favoritesView(context);
+    case 'stats':
+      return statsView(context);
     case 'playlists':
       return playlistsView(context);
     case 'playlist': {
@@ -1260,6 +1404,7 @@ function go(
       ? { el: options.morphEl, albumId: options.morphAlbumId }
       : undefined;
   renderView(options.resetScroll ?? !same, !same, morph);
+  if (view.kind === 'stats') void loadListeningStats();
 }
 
 const NAV_VIEWS: Record<string, View> = {
@@ -1268,6 +1413,7 @@ const NAV_VIEWS: Record<string, View> = {
   albums: { kind: 'albums' },
   playlists: { kind: 'playlists' },
   favorites: { kind: 'favorites' },
+  stats: { kind: 'stats' },
   settings: { kind: 'settings' },
 };
 
@@ -1293,8 +1439,58 @@ function back(): void {
   renderView(true, true, leavingAlbumId ? { el: leavingArt, albumId: leavingAlbumId } : undefined);
 }
 
+function statsRangeCutoff(): number {
+  if (state.statsRange === 'all') return 0;
+  const days = state.statsRange === '7d' ? 7 : 30;
+  return Date.now() - days * 86_400_000;
+}
+
+function statsTopTracks(): Track[] {
+  const stats = state.stats;
+  if (!stats) return [];
+  const cutoff = statsRangeCutoff();
+  const scores = new Map<string, number>();
+  if (state.statsRange === 'all') {
+    for (const [id, ms] of Object.entries(stats.listenByTrack)) scores.set(id, ms);
+    for (const track of state.tracks) {
+      if (track.playCount > 0 && !scores.has(track.id)) scores.set(track.id, 0);
+    }
+  } else {
+    for (const session of stats.sessions) {
+      if (session.startedAt < cutoff) continue;
+      scores.set(session.trackId, (scores.get(session.trackId) ?? 0) + session.listenedMs);
+    }
+  }
+  return state.tracks
+    .filter((track) => scores.has(track.id))
+    .sort(
+      (a, b) =>
+        (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0) ||
+        b.playCount - a.playCount ||
+        a.title.localeCompare(b.title),
+    );
+}
+
+function recentListenedTracks(): Track[] {
+  const stats = state.stats;
+  if (!stats) return [];
+  const cutoff = statsRangeCutoff();
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const session of [...stats.sessions].sort((a, b) => b.startedAt - a.startedAt)) {
+    if (session.startedAt < cutoff || seen.has(session.trackId)) continue;
+    seen.add(session.trackId);
+    ids.push(session.trackId);
+    if (ids.length >= 50) break;
+  }
+  const byId = new Map(state.tracks.map((track) => [track.id, track]));
+  return ids.map((id) => byId.get(id)).filter((track): track is Track => Boolean(track));
+}
+
 function resolveQueue(token: string, focusTrackId?: string): Track[] {
   if (token === 'favorites') return state.tracks.filter((track) => track.favorite);
+  if (token === 'stats') return statsTopTracks();
+  if (token === 'recent') return recentListenedTracks();
   if (token === 'top') {
     return state.tracks
       .filter((track) => track.playCount > 0)
@@ -2160,6 +2356,16 @@ document.addEventListener('click', (event) => {
       back();
       break;
 
+    case 'stats-range': {
+      const value = target.dataset.value;
+      if (value === '7d' || value === '30d' || value === 'all') {
+        state.statsRange = value;
+        localStorage.setItem('phonon.statsRange', value);
+        renderView(false);
+      }
+      break;
+    }
+
     case 'open-album': {
       const albumId = target.dataset.id;
       if (!albumId) break;
@@ -2924,6 +3130,30 @@ player.on('track', () => {
   if (state.view.kind === 'home') renderView();
   else syncPlayingRows();
   refreshAmbient();
+
+  const track = player.current;
+  if (!track) {
+    if (listenSession) {
+      void flushListenSession();
+      listenSession = null;
+    }
+    return;
+  }
+  if (listenSession && listenSession.trackId !== track.id) {
+    void flushListenSession();
+    listenSession = null;
+  }
+  if (player.playing && !listenSession) beginListenSession(track);
+});
+
+player.on('state', () => {
+  if (!player.playing) {
+    void flushListenSession();
+  } else if (player.current && !listenSession) {
+    beginListenSession(player.current);
+  }
+  // Never credit the time the player spent paused or suspended.
+  if (listenSession) listenSession.lastTick = Date.now();
 });
 
 player.on('queue', () => {
@@ -2996,6 +3226,7 @@ player.on('audio', (metrics) => {
 });
 
 player.on('played', (track) => {
+  if (listenSession?.trackId === track.id) listenSession.played = true;
   void api
     .recordPlay(track.id)
     .then((count) => {
@@ -3003,6 +3234,7 @@ player.on('played', (track) => {
       if (local) local.playCount = count;
     })
     .catch(() => {});
+  void flushListenSession();
 });
 
 player.on('error', () => {
@@ -3015,7 +3247,15 @@ window.addEventListener('focus', () => {
   if (player.playing) player.resumeAudio();
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && player.playing) player.resumeAudio();
+  if (document.hidden) {
+    void flushListenSession();
+  } else if (player.playing) {
+    player.resumeAudio();
+  }
+  if (listenSession) listenSession.lastTick = Date.now();
+});
+window.addEventListener('beforeunload', () => {
+  void flushListenSession();
 });
 
 // ---------------------------------------------------------------------------
@@ -3924,6 +4164,7 @@ async function boot(): Promise<void> {
   syncTheme();
   renderPlayerBar();
   renderView();
+  if (state.view.kind === 'stats') void loadListeningStats();
 
   onAmbientChange(() => {
     if (state.settings.chameleon) syncTheme();
@@ -4068,5 +4309,6 @@ function updateScanUi(): void {
     bar.style.width = `${Math.max(6, ratio * 100)}%`;
   });
 }
+
 
 void boot();

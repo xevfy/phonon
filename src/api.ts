@@ -153,6 +153,22 @@ export interface ImportResult {
   replacedCount: number;
 }
 
+export interface ListenSession {
+  id: string;
+  trackId: string;
+  startedAt: number;
+  listenedMs: number;
+  played: boolean;
+}
+
+export interface ListeningStats {
+  totalListenedMs: number;
+  totalPlays: number;
+  listenByTrack: Record<string, number>;
+  lastPlayed: Record<string, number>;
+  sessions: ListenSession[];
+}
+
 export interface Snapshot {
   tracks: Track[];
   playlists: Playlist[];
@@ -191,6 +207,8 @@ export const api = {
   removeFromPlaylist: (id: string, track: string) => invoke<Playlist>('remove_from_playlist', { id, track }),
   reveal: (path: string) => invoke<void>('reveal', { path }),
   recordPlay: (path: string) => invoke<number>('record_play', { path }),
+  recordListen: (session: ListenSession) => invoke<void>('record_listen', { ...session }),
+  listeningStats: () => invoke<ListeningStats>('listening_stats'),
   getLyrics: (path: string) => invoke<LyricsPayload>('get_lyrics', { path }),
   saveLyrics: (path: string, text: string) => invoke<void>('save_lyrics', { path, text }),
   searchLyrics: (artist: string, title: string) => invoke<LrclibCandidate[]>('search_lyrics', { artist, title }),

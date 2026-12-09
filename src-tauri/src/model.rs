@@ -4,6 +4,8 @@
 //! camelCased to match TypeScript conventions on the other side of the IPC
 //! boundary.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A single audio file discovered somewhere in the library folders.
@@ -192,4 +194,43 @@ pub struct LrclibCandidate {
     pub duration: Option<f64>,
     pub synced_lyrics: Option<String>,
     pub plain_lyrics: Option<String>,
+}
+
+/// One continuous listen of a track.
+///
+/// The frontend keeps a session open across pauses and updates it with the
+/// cumulative listened time. Keeping the session id makes retries and repeated
+/// flushes idempotent: the store only applies the delta.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListenSession {
+    pub id: String,
+    pub track_id: String,
+    pub started_at: i64,
+    pub listened_ms: u64,
+    /// Set once playback crossed the "counts as a play" threshold.
+    pub played: bool,
+}
+
+impl Default for ListenSession {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            track_id: String::new(),
+            started_at: 0,
+            listened_ms: 0,
+            played: false,
+        }
+    }
+}
+
+/// Aggregated listening data handed to the statistics view.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningStats {
+    pub total_listened_ms: u64,
+    pub total_plays: u64,
+    pub listen_by_track: BTreeMap<String, u64>,
+    pub last_played: BTreeMap<String, i64>,
+    pub sessions: Vec<ListenSession>,
 }

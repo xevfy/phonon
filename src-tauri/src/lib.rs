@@ -21,8 +21,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use downloader::{DownloaderStatus, ImportArgs, ImportStats, RemoteSearchItem};
 use model::{
-    DroppedResult, LrclibCandidate, LyricsPayload, M3uImportResult, Playlist, ScanProgress,
-    Settings, Snapshot, TagUpdate, Track,
+    DroppedResult, ListenSession, ListeningStats, LrclibCandidate, LyricsPayload, M3uImportResult,
+    Playlist, ScanProgress, Settings, Snapshot, TagUpdate, Track,
 };
 use store::Store;
 
@@ -399,6 +399,32 @@ fn reveal(app: AppHandle, path: String) -> Result<(), String> {
 fn record_play(state: State<'_, AppState>, path: String) -> Result<u32, String> {
     let mut store = state.store.lock().map_err(|_| "store poisoned")?;
     Ok(store.record_play(&path))
+}
+
+#[tauri::command]
+fn record_listen(
+    state: State<'_, AppState>,
+    id: String,
+    track_id: String,
+    started_at: i64,
+    listened_ms: u64,
+    played: bool,
+) -> Result<(), String> {
+    let mut store = state.store.lock().map_err(|_| "store poisoned")?;
+    store.record_listen(ListenSession {
+        id,
+        track_id,
+        started_at,
+        listened_ms,
+        played,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn listening_stats(state: State<'_, AppState>) -> Result<ListeningStats, String> {
+    let store = state.store.lock().map_err(|_| "store poisoned")?;
+    Ok(store.listening_stats())
 }
 
 fn has_lrc_timestamps(raw: &str) -> bool {
@@ -1263,6 +1289,8 @@ pub fn run() {
             remove_from_playlist,
             reveal,
             record_play,
+            record_listen,
+            listening_stats,
             get_lyrics,
             save_lyrics,
             search_lyrics,

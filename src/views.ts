@@ -1,4 +1,4 @@
-import type { DownloaderStatus, Playlist, Settings, Track } from './api';
+import type { DownloaderStatus, ListeningStats, Playlist, Settings, Track } from './api';
 import { EQ_LABELS, EQ_PRESETS } from './eq';
 import { SEEDS } from './theme';
 import { coverArt, esc, fmtDuration, fmtLong, icon, pluralize } from './ui';
@@ -179,11 +179,16 @@ export function artistAlbums(albums: Album[], name: string): Album[] {
   );
 }
 
+export type StatsRange = '7d' | '30d' | 'all';
+
 export interface Ctx {
   tracks: Track[];
   albums: Album[];
   playlists: Playlist[];
   settings: Settings;
+  stats: ListeningStats | null;
+  statsRange: StatsRange;
+  statsLoading: boolean;
   search: string;
   favoritesOnly: boolean;
   genreFilter: string;
@@ -995,6 +1000,490 @@ export function playlistView(ctx: Ctx, playlist: Playlist): string {
            </div>`
     }
   `;
+}
+
+// ---------------------------------------------------------------------------
+// Listening statistics
+// ---------------------------------------------------------------------------
+
+interface StatsEntry {
+  track: Track;
+  ms: number;
+  plays: number;
+  lastAt: number;
+}
+
+interface StatsAggregate {
+  key: string;
+  name: string;
+  sub: string;
+  cover: string | null;
+  ms: number;
+  plays: number;
+  href?: { act: string; id?: string; value?: string };
+}
+
+function statsDayStart(ms: number): number {
+  const date = new Date(ms);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+function statsDayKey(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function statsDayLabel(ms: number): string {
+  return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' }).format(new Date(ms));
+}
+
+function statsTimeAgo(ms: number): string {
+  const diff = Math.max(0, Date.now() - ms);
+  const minutes = Math.floor(diff / 60_000);
+  if (minutes < 1) return 'только что';
+  if (minutes < 60) return `${pluralize(minutes, 'минуту', 'минуты', 'минут')} назад`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${pluralize(hours, 'час', 'часа', 'часов')} назад`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${pluralize(days, 'день', 'дня', 'дней')} назад`;
+  return statsDayLabel(ms);
+}
+
+function statsBarPct(value: number, max: number): number {
+  if (max <= 0 || value <= 0) return 0;
+  return Math.max(2, Math.round((value / max) * 100));
+}
+
+function statsMetric(entry: StatsEntry): string {
+  if (entry.ms > 0) return fmtLong(entry.ms);
+  return pluralize(entry.plays, 'прослушивание', 'прослушивания', 'прослушиваний');
+}
+
+function statsRangeLabel(range: StatsRange): string {
+  if (range === '7d') return '7 дней';
+  if (range === '30d') return '30 дней';
+  return 'всё время';
+}
+
+export function statsView(ctx: Ctx): string {
+  const stats = ctx.stats;
+  const range = ctx.statsRange;
+  const cutoff = range === 'all' ? 0 : Date.now() - (range === '7d' ? 7 : 30) * 86_400_000;
+  const sessions = (stats?.sessions ?? []).filter((session) => session.startedAt >= cutoff);
+  const trackById = new Map(ctx.tracks.map((track) => [track.id, track]));
+  const entriesById = new Map<string, StatsEntry>();
+
+  const addEntry = (track: Track, ms: number, plays: number, lastAt: number): void => {
+    const existing = entriesById.get(track.id);
+    if (existing) {
+      existing.ms += ms;
+      existing.plays += plays;
+      existing.lastAt = Math.max(existing.lastAt, lastAt);
+      return;
+    }
+    entriesById.set(track.id, { track, ms, plays, lastAt });
+  };
+
+  if (range === 'all') {
+    // Include tracks that only have pre-0.4 play counts, so an upgrade does
+    // not make the old favourites disappear from the all-time ranking.
+    for (const track of ctx.tracks) {
+      const ms = stats?.listenByTrack[track.id] ?? 0;
+      if (ms > 0 || track.playCount > 0) {
+        addEntry(track, ms, track.playCount, stats?.lastPlayed[track.id] ?? 0);
+      }
+    }
+  } else {
+    for (const session of sessions) {
+      const track = trackById.get(session.trackId);
+      if (!track) continue;
+      addEntry(track, session.listenedMs, session.played ? 1 : 0, session.startedAt);
+    }
+  }
+
+  const entries = [...entriesById.values()].sort(
+    (a, b) => b.ms - a.ms || b.plays - a.plays || b.lastAt - a.lastAt,
+  );
+  const totalMs = range === 'all' ? (stats?.totalListenedMs ?? 0) : sessions.reduce((sum, s) => sum + s.listenedMs, 0);
+  const totalPlays =
+    range === 'all' ? (stats?.totalPlays ?? 0) : sessions.filter((session) => session.played).length;
+  const activeDays = new Set(sessions.map((session) => statsDayKey(session.startedAt))).size;
+  const overallEmpty =
+    !stats || (stats.totalPlays === 0 && stats.totalListenedMs === 0 && stats.sessions.length === 0);
+
+  const header = `
+    <div class="page-header stats-header">
+      <div>
+        <h1 class="page-title">Статистика</h1>
+        <div class="page-subtitle ts-body-medium">Время, треки, артисты и привычки — только на этом устройстве</div>
+      </div>
+      <div class="stats-range" role="group" aria-label="Период статистики">
+        ${(['7d', '30d', 'all'] as StatsRange[])
+          .map(
+            (value) => `<md-filter-chip label="${statsRangeLabel(value)}" data-act="stats-range" data-value="${value}" ${range === value ? 'selected' : ''}></md-filter-chip>`,
+          )
+          .join('')}
+      </div>
+    </div>`;
+
+  if (!stats && ctx.statsLoading) {
+    return `${header}
+      <div class="stats-empty">
+        <div class="empty-badge">${icon('hourglass_top')}</div>
+        <h2>Считаем статистику</h2>
+        <p class="ts-body-medium">Собираем прослушивания с этого устройства.</p>
+      </div>`;
+  }
+
+  if (overallEmpty) {
+    return `${header}
+      <div class="stats-empty">
+        <div class="empty-badge">${icon('insights')}</div>
+        <h2>Пока тихо</h2>
+        <p class="ts-body-medium">Послушай немного музыки — Phonon начнёт запоминать время, треки, артистов и часы, когда ты слушаешь.</p>
+        <md-filled-tonal-button data-act="nav" data-view="tracks">
+          <md-icon slot="icon">library_music</md-icon>
+          К музыке
+        </md-filled-tonal-button>
+      </div>`;
+  }
+
+  const days = range === '7d' ? 7 : 30;
+  const dayStarts = Array.from({ length: days }, (_, index) =>
+    statsDayStart(Date.now() - (days - 1 - index) * 86_400_000),
+  );
+  const daily = new Map(dayStarts.map((start) => [start, 0]));
+  for (const session of sessions) {
+    const start = statsDayStart(session.startedAt);
+    if (daily.has(start)) daily.set(start, (daily.get(start) ?? 0) + session.listenedMs);
+  }
+  const dailyValues = dayStarts.map((start) => daily.get(start) ?? 0);
+  const maxDaily = Math.max(...dailyValues, 1);
+  const bestDayIndex = dailyValues.indexOf(Math.max(...dailyValues));
+  const bestDay = dayStarts[bestDayIndex] ?? Date.now();
+
+  const hourly = Array.from({ length: 24 }, () => 0);
+  for (const session of sessions) {
+    hourly[new Date(session.startedAt).getHours()] += session.listenedMs;
+  }
+  const maxHour = Math.max(...hourly, 1);
+  const peakHour = hourly.indexOf(Math.max(...hourly));
+
+  const artists = new Map<string, StatsAggregate>();
+  const albums = new Map<string, StatsAggregate>();
+  const genres = new Map<string, number>();
+  for (const entry of entries) {
+    const track = entry.track;
+    const artistName = track.artist.trim() || 'Неизвестный';
+    const artist = artists.get(artistName) ?? {
+      key: artistName,
+      name: artistName,
+      sub: '',
+      cover: null,
+      ms: 0,
+      plays: 0,
+      href: { act: 'open-artist', value: artistName },
+    };
+    artist.ms += entry.ms;
+    artist.plays += entry.plays;
+    artist.cover ||= track.cover;
+    artists.set(artistName, artist);
+
+    const albumId = albumIdOf(track);
+    const albumMeta = ctx.albums.find((album) => album.id === albumId);
+    const album = albums.get(albumId) ?? {
+      key: albumId,
+      name: albumMeta?.title ?? track.album ?? 'Без альбома',
+      sub: albumMeta?.artist ?? track.albumArtist ?? track.artist,
+      cover: albumMeta?.cover ?? track.cover,
+      ms: 0,
+      plays: 0,
+      href: { act: 'open-album', id: albumId },
+    };
+    album.ms += entry.ms;
+    album.plays += entry.plays;
+    albums.set(albumId, album);
+
+    const genre = track.genre?.trim();
+    if (genre) genres.set(genre, (genres.get(genre) ?? 0) + entry.ms);
+  }
+
+  const topArtists = [...artists.values()]
+    .sort((a, b) => b.ms - a.ms || b.plays - a.plays || a.name.localeCompare(b.name))
+    .slice(0, 8);
+  const topAlbums = [...albums.values()]
+    .sort((a, b) => b.ms - a.ms || b.plays - a.plays || a.name.localeCompare(b.name))
+    .slice(0, 8);
+  const topGenres = [...genres.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const topTracks = entries.slice(0, 12);
+  const genreMax = Math.max(...topGenres.map(([, ms]) => ms), 1);
+  const artistMax = Math.max(...topArtists.map((artist) => artist.ms || artist.plays), 1);
+  const albumMax = Math.max(...topAlbums.map((album) => album.ms || album.plays), 1);
+
+  const recentSessions = [...sessions]
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, 10)
+    .map((session) => ({ session, track: trackById.get(session.trackId) }))
+    .filter((item): item is { session: (typeof sessions)[number]; track: Track } => Boolean(item.track));
+
+  const streakDays = (() => {
+    const daysWithMusic = new Set(sessions.map((session) => statsDayStart(session.startedAt)));
+    let cursor = statsDayStart(Date.now());
+    if (!daysWithMusic.has(cursor)) cursor -= 86_400_000;
+    let count = 0;
+    while (daysWithMusic.has(cursor)) {
+      count += 1;
+      cursor -= 86_400_000;
+    }
+    return count;
+  })();
+
+  const peakLabel = `${String(peakHour).padStart(2, '0')}:00–${String((peakHour + 1) % 24).padStart(2, '0')}:00`;
+  const topGenre = topGenres[0];
+
+  const insightCards = [
+    {
+      icon: 'local_fire_department',
+      value: bestDayIndex >= 0 && dailyValues[bestDayIndex] > 0 ? fmtLong(dailyValues[bestDayIndex]) : '—',
+      label: bestDayIndex >= 0 && dailyValues[bestDayIndex] > 0 ? `лучший день · ${statsDayLabel(bestDay)}` : 'лучший день',
+    },
+    {
+      icon: 'schedule',
+      value: maxHour > 1 ? peakLabel : '—',
+      label: 'пик прослушивания',
+    },
+    {
+      icon: 'headphones',
+      value: topGenre ? topGenre[0] : '—',
+      label: topGenre ? 'любимый жанр' : 'жанры появятся с тегами',
+    },
+    {
+      icon: 'bolt',
+      value: `${streakDays}`,
+      label: pluralize(streakDays, 'день подряд', 'дня подряд', 'дней подряд'),
+    },
+  ];
+
+  const artistRows = topArtists
+    .map(
+      (artist, index) => `
+        <div class="stats-rank-row" data-act="${artist.href?.act ?? ''}" ${artist.href?.value ? `data-value="${esc(artist.href.value)}"` : ''} ${artist.href?.id ? `data-id="${esc(artist.href.id)}"` : ''}>
+          <span class="stats-rank">${index + 1}</span>
+          <span class="stats-rank-cover">${coverArt(artist.cover)}</span>
+          <span class="stats-rank-text">
+            <span class="stats-rank-name">${esc(artist.name)}</span>
+            <span class="stats-rank-sub">${pluralize(artist.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span>
+          </span>
+          <span class="stats-rank-value">${artist.ms > 0 ? fmtLong(artist.ms) : '—'}</span>
+          <span class="stats-rank-bar"><i style="width:${statsBarPct(artist.ms || artist.plays, artistMax)}%"></i></span>
+        </div>`,
+    )
+    .join('');
+
+  const albumRows = topAlbums
+    .map(
+      (album, index) => `
+        <div class="stats-rank-row" data-act="${album.href?.act ?? ''}" ${album.href?.id ? `data-id="${esc(album.href.id)}"` : ''}>
+          <span class="stats-rank">${index + 1}</span>
+          <span class="stats-rank-cover">${coverArt(album.cover, 'album')}</span>
+          <span class="stats-rank-text">
+            <span class="stats-rank-name">${esc(album.name)}</span>
+            <span class="stats-rank-sub">${esc(album.sub)}</span>
+          </span>
+          <span class="stats-rank-value">${album.ms > 0 ? fmtLong(album.ms) : '—'}</span>
+          <span class="stats-rank-bar"><i style="width:${statsBarPct(album.ms || album.plays, albumMax)}%"></i></span>
+        </div>`,
+    )
+    .join('');
+
+  const trackRows = topTracks
+    .map(
+      (entry, index) => `
+        <div class="stats-track-row" data-act="play-row" data-id="${esc(entry.track.id)}" data-queue="stats">
+          <span class="stats-rank">${index + 1}</span>
+          <span class="track-thumb">${coverArt(entry.track.cover)}</span>
+          <span class="stats-track-main">
+            <span class="track-title" title="${esc(entry.track.title)}">${esc(entry.track.title)}</span>
+            <span class="track-artist">${esc(entry.track.artist)}</span>
+          </span>
+          <span class="stats-track-metric">
+            <strong>${statsMetric(entry)}</strong>
+            <small>${pluralize(entry.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</small>
+          </span>
+          <button class="icon-button${entry.track.favorite ? ' is-fav' : ''}" data-act="fav" data-id="${esc(entry.track.id)}" title="${entry.track.favorite ? 'Убрать из избранного' : 'В избранное'}">
+            ${icon('favorite', entry.track.favorite ? 'is-filled' : '')}
+          </button>
+        </div>`,
+    )
+    .join('');
+
+  const recentRows = recentSessions
+    .map(
+      ({ session, track }) => `
+        <div class="stats-track-row stats-recent-row" data-act="play-row" data-id="${esc(track.id)}" data-queue="recent">
+          <span class="stats-recent-time">${statsTimeAgo(session.startedAt)}</span>
+          <span class="track-thumb">${coverArt(track.cover)}</span>
+          <span class="stats-track-main">
+            <span class="track-title" title="${esc(track.title)}">${esc(track.title)}</span>
+            <span class="track-artist">${esc(track.artist)}</span>
+          </span>
+          <span class="stats-track-metric">
+            <strong>${session.listenedMs > 0 ? fmtLong(session.listenedMs) : '—'}</strong>
+            <small>${session.played ? 'прослушано' : 'фрагмент'}</small>
+          </span>
+          <span class="stats-play-badge">${icon('play_arrow')}</span>
+        </div>`,
+    )
+    .join('');
+
+  const genreRows = topGenres
+    .map(
+      ([genre, ms], index) => `
+        <div class="stats-genre-row">
+          <span class="stats-rank">${index + 1}</span>
+          <span class="stats-genre-name">${esc(genre)}</span>
+          <span class="stats-genre-bar"><i style="width:${statsBarPct(ms, genreMax)}%"></i></span>
+          <span class="stats-rank-value">${ms > 0 ? fmtLong(ms) : '—'}</span>
+        </div>`,
+    )
+    .join('');
+
+  return `${header}
+
+    <div class="stats-kpis">
+      <div class="stats-kpi">
+        <span class="stats-kpi-icon">${icon('schedule')}</span>
+        <span class="stats-kpi-value">${totalMs > 0 ? fmtLong(totalMs) : '0 мин'}</span>
+        <span class="stats-kpi-label">времени прослушано</span>
+      </div>
+      <div class="stats-kpi">
+        <span class="stats-kpi-icon">${icon('play_circle')}</span>
+        <span class="stats-kpi-value">${totalPlays}</span>
+        <span class="stats-kpi-label">${pluralize(totalPlays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span>
+      </div>
+      <div class="stats-kpi">
+        <span class="stats-kpi-icon">${icon('music_note')}</span>
+        <span class="stats-kpi-value">${entries.length}</span>
+        <span class="stats-kpi-label">${pluralize(entries.length, 'трек', 'трека', 'треков')} в статистике</span>
+      </div>
+      <div class="stats-kpi">
+        <span class="stats-kpi-icon">${icon('calendar_month')}</span>
+        <span class="stats-kpi-value">${activeDays}</span>
+        <span class="stats-kpi-label">${pluralize(activeDays, 'день с музыкой', 'дня с музыкой', 'дней с музыкой')}</span>
+      </div>
+    </div>
+
+    <div class="stats-insights">
+      ${insightCards
+        .map(
+          (card) => `
+            <div class="stats-insight">
+              <span class="stats-insight-icon">${icon(card.icon)}</span>
+              <span class="stats-insight-value">${esc(card.value)}</span>
+              <span class="stats-insight-label">${esc(card.label)}</span>
+            </div>`,
+        )
+        .join('')}
+    </div>
+
+    <section class="section">
+      <div class="section-head">
+        <h2 class="section-title">Динамика</h2>
+        <span class="stats-section-meta">${statsRangeLabel(range)}</span>
+      </div>
+      <div class="stats-card stats-chart-card">
+        <div class="stats-chart" style="--stats-days:${days}">
+          ${dayStarts
+            .map((start, index) => {
+              const value = dailyValues[index] ?? 0;
+              const showLabel = days <= 7 || index === 0 || index === days - 1 || index % 10 === 0;
+              return `<div class="stats-chart-col" title="${statsDayLabel(start)} · ${value > 0 ? fmtLong(value) : 'нет музыки'}">
+                <span class="stats-chart-bar"><i style="height:${value > 0 ? statsBarPct(value, maxDaily) : 0}%"></i></span>
+                <span class="stats-chart-label">${showLabel ? statsDayLabel(start) : ''}</span>
+              </div>`;
+            })
+            .join('')}
+        </div>
+      </div>
+    </section>
+
+    <div class="stats-columns">
+      <section class="stats-card">
+        <div class="stats-card-head">
+          <div>
+            <h2 class="section-title">Топ исполнителей</h2>
+            <div class="stats-card-sub">По времени прослушивания</div>
+          </div>
+          ${icon('headphones')}
+        </div>
+        <div class="stats-rank-list">${artistRows || `<div class="stats-card-empty">Пока нет данных</div>`}</div>
+      </section>
+
+      <section class="stats-card">
+        <div class="stats-card-head">
+          <div>
+            <h2 class="section-title">Топ альбомов</h2>
+            <div class="stats-card-sub">Куда возвращаешься чаще</div>
+          </div>
+          ${icon('album')}
+        </div>
+        <div class="stats-rank-list">${albumRows || `<div class="stats-card-empty">Пока нет данных</div>`}</div>
+      </section>
+    </div>
+
+    <section class="section">
+      <div class="section-head">
+        <h2 class="section-title">Топ треков</h2>
+        <span class="stats-section-note">суммарно за период</span>
+        <div class="spacer"></div>
+        <md-text-button data-act="play-list" data-queue="stats">Слушать топ</md-text-button>
+      </div>
+      <div class="stats-card stats-track-list">${trackRows || `<div class="stats-card-empty">Пока нет данных</div>`}</div>
+    </section>
+
+    <div class="stats-columns">
+      <section class="stats-card">
+        <div class="stats-card-head">
+          <div>
+            <h2 class="section-title">Когда слушаешь</h2>
+            <div class="stats-card-sub">Распределение по часам</div>
+          </div>
+          ${icon('schedule')}
+        </div>
+        <div class="stats-hours">
+          ${hourly
+            .map(
+              (value, hour) => `
+                <div class="stats-hour-col" title="${String(hour).padStart(2, '0')}:00 · ${value > 0 ? fmtLong(value) : 'тихо'}">
+                  <span class="stats-hour-bar"><i style="height:${value > 0 ? statsBarPct(value, maxHour) : 0}%"></i></span>
+                  <span class="stats-hour-label">${hour % 6 === 0 ? String(hour).padStart(2, '0') : ''}</span>
+                </div>`,
+            )
+            .join('')}
+        </div>
+      </section>
+
+      <section class="stats-card">
+        <div class="stats-card-head">
+          <div>
+            <h2 class="section-title">Жанры</h2>
+            <div class="stats-card-sub">По времени прослушивания</div>
+          </div>
+          ${icon('category')}
+        </div>
+        <div class="stats-genre-list">${genreRows || `<div class="stats-card-empty">Добавь жанры в теги — здесь появится разбивка</div>`}</div>
+      </section>
+    </div>
+
+    <section class="section">
+      <div class="section-head">
+        <h2 class="section-title">Недавно слушал</h2>
+        <div class="spacer"></div>
+        <md-text-button data-act="play-list" data-queue="recent">Слушать ещё раз</md-text-button>
+      </div>
+      <div class="stats-card stats-track-list">${recentRows || `<div class="stats-card-empty">История появится после первого прослушивания</div>`}</div>
+    </section>`;
 }
 
 export function settingsView(ctx: Ctx): string {
