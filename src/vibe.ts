@@ -59,6 +59,8 @@ float fbm(vec2 p) {
 
 void main() {
   vec2 uv = (gl_FragCoord.xy - 0.5 * u_res) / min(u_res.x, u_res.y);
+  // Насос на бите: картинка чуть дышит вместе с басом и киком.
+  uv *= 1.0 - u_bass * 0.05 - u_kick * 0.05;
   float t = u_time;
 
   // Domain-warped organic flow, stretched subtly on beats.
@@ -79,24 +81,24 @@ void main() {
   float angle = atan(center.y, center.x);
 
   float warpDist = dist + 0.34 * (f - 0.5) + 0.15 * (q.x - 0.5);
-  float pulse = 0.34 + u_bass * 0.22 + u_kick * 0.16;
-  float ridge1 = exp(-abs(warpDist - pulse) * (10.5 - u_kick * 2.2));
-  float ridge2 = exp(-abs(warpDist - (pulse + 0.24)) * 7.5) * (0.48 + u_kick * 0.35);
+  float pulse = 0.34 + u_bass * 0.30 + u_kick * 0.20;
+  float ridge1 = exp(-abs(warpDist - pulse) * (9.0 - u_kick * 3.0));
+  float ridge2 = exp(-abs(warpDist - (pulse + 0.24)) * 7.5) * (0.55 + u_kick * 0.40);
 
   float rays = pow(max(0.0, noise(vec2(angle * 3.2 + t * 0.18, dist * 1.15 - t * 0.11))), 2.2);
-  float halo = exp(-dist * (1.42 - u_energy * 0.42 - u_kick * 0.28));
+  float halo = exp(-dist * (1.42 - u_energy * 0.55 - u_bass * 0.45));
 
   vec3 baseDark = mix(vec3(0.045, 0.045, 0.065), u_color * 0.18, 0.7);
   vec3 baseLight = mix(vec3(0.96, 0.95, 0.98), u_color * 0.28 + 0.72, 0.6);
   vec3 bg = mix(baseLight, baseDark, u_dark);
 
   vec3 midGlow = mix(u_color, u_accent, r.x * 0.48 + u_kick * 0.18);
-  float glowStrength = halo * (0.42 + 0.42 * f + u_bass * 0.36 + u_kick * 0.34) + rays * halo * (0.32 + u_energy * 0.38);
+  float glowStrength = halo * (0.42 + 0.42 * f + u_bass * 0.55 + u_kick * 0.60) + rays * halo * (0.32 + u_energy * 0.45);
   vec3 col = mix(bg, midGlow, clamp(glowStrength * (u_dark > 0.5 ? 0.88 : 0.46), 0.0, 0.94));
 
   // Silk caustic highlights synced to beats.
   vec3 caustic = mix(u_color, vec3(1.0), u_dark > 0.5 ? (0.48 + u_kick * 0.28) : 0.25);
-  float causticGain = ridge1 * (0.28 + u_bass * 0.38 + u_kick * 0.56) + ridge2 * (0.20 + u_kick * 0.32);
+  float causticGain = ridge1 * (0.28 + u_bass * 0.50 + u_kick * 0.80) + ridge2 * (0.20 + u_kick * 0.50);
   col += caustic * causticGain * (u_dark > 0.5 ? 1.0 : 0.40);
 
   // Soft vignette for crisp text readability.
@@ -194,8 +196,8 @@ export class VibeRenderer {
           this.raf = 0;
           return;
         }
-        // ~38 fps while playing for snappy beat sync; ~18 fps while paused for idle color transitions.
-        const minStep = this.playing ? 24 : 56;
+    // ~30 fps: метрики приходят каждые ~32 мс, чаще рендерить незачем.
+    const minStep = 30;
         if (now - lastDraw >= minStep) {
           lastDraw = now;
           const dt = Math.min(0.08, Math.max(0, (now - this.lastTick) / 1000));
@@ -286,18 +288,20 @@ export class VibeRenderer {
     }
     this.dark += (this.targetDark - this.dark) * colorBlend;
 
-    // Fast audio attack, silky exponential decay between ticks.
-    const tgtBass = this.playing ? this.bass : 0;
-    const tgtEnergy = this.playing ? this.energy : 0;
-    const tgtKick = this.playing ? this.kick : 0;
-    const step = dt > 0 ? Math.min(1, dt * 16) : 1;
-    this.renderBass += (tgtBass - this.renderBass) * (tgtBass > this.renderBass ? Math.min(1, step * 1.4) : step * 0.55);
-    this.renderEnergy += (tgtEnergy - this.renderEnergy) * (step * 0.65);
-    this.renderKick += (tgtKick - this.renderKick) * (tgtKick > this.renderKick ? Math.min(1, step * 1.8) : step * 0.45);
+    // Один проход сглаживания: AudioGraph уже сгладил метрики, поэтому атака
+    // мгновенная, а релиз короткий — второе сглаживание давало заметный лаг.
+    const tBass = this.playing ? this.bass : 0;
+    const tEnergy = this.playing ? this.energy : 0;
+    const tKick = this.playing ? this.kick : 0;
+    const release = dt > 0 ? Math.min(1, dt * 9) : 1;
+    this.renderBass += (tBass - this.renderBass) * (tBass > this.renderBass ? 1 : release);
+    this.renderEnergy += (tEnergy - this.renderEnergy) * (tEnergy > this.renderEnergy ? 1 : release * 0.7);
+    this.renderKick += (tKick - this.renderKick) * (tKick > this.renderKick ? 1 : release);
 
-    const speed = this.playing
-      ? 0.38 + this.renderEnergy * 1.45 + this.renderKick * 0.95
-      : 0.14;
+    // Скорость потока почти постоянная: энергия лишь мягко её поднимает.
+    // Пульс на битах даёт амплитуды (ridge/halo реагируют на u_bass/u_kick),
+    // а не разгон поля — иначе фон «живёт своей жизнью».
+    const speed = this.playing ? 0.55 + this.renderEnergy * 0.85 : 0.12;
     this.phase += dt * speed;
 
     gl.viewport(0, 0, w, h);
