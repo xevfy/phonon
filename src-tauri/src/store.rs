@@ -34,6 +34,10 @@ pub struct Data {
     /// Last time a track produced listening time, in Unix milliseconds.
     #[serde(default)]
     pub last_played: BTreeMap<String, i64>,
+    /// One-time reset flag: play counts inherited from Resonance were counted
+    /// under different rules and cannot be recomputed from listening time.
+    #[serde(default)]
+    pub stats_reset: bool,
 }
 
 pub struct Store {
@@ -58,6 +62,13 @@ impl Store {
             .and_then(|raw| serde_json::from_str::<Data>(&raw).ok())
             .map(|mut d| {
                 d.settings.sanitize();
+                // Play counts migrated from Resonance were tracked under
+                // different rules; drop them exactly once and start honest
+                // counting from zero.
+                if !d.stats_reset {
+                    d.play_counts.clear();
+                    d.stats_reset = true;
+                }
                 d
             })
             .unwrap_or_default();
