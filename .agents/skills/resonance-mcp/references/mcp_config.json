@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "resonance": {
+      "command": "/absolute/path/to/resonance/src-tauri/target/release/resonance-mcp",
+      "args": [],
+      "env": {}
+    }
+  }
+}

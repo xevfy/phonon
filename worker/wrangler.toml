@@ -1,0 +1,18 @@
+name = "resonance-stats"
+main = "src/index.ts"
+compatibility_date = "2025-10-01"
+logpush = false
+workers_dev = false
+preview_urls = false
+
+routes = [
+  { pattern = "resonance-stats.gitty.cc", custom_domain = true }
+]
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "resonance-stats-db"
+database_id = "e523231e-83e8-4dfa-ad77-339311915c7b"
