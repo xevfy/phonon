@@ -81,12 +81,15 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Выпуск релиза
 
-Workflow [.github/workflows/release.yml](.github/workflows/release.yml) собирает артефакты под Windows и Linux при пуше тега вида `v*` и публикует GitHub Release:
+Workflow [.github/workflows/release.yml](.github/workflows/release.yml) собирает артефакты под Windows и Linux при пуше тега вида `v*` и загружает их как workflow artifacts. GitHub Actions в этом аккаунте выдаёт `GITHUB_TOKEN` только с read-доступом, поэтому релиз и загрузку файлов делаем локально:
 
-1. Повысить версию в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml`.
+1. Повысить версию в `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` и `src-tauri/Cargo.lock`.
 2. Поставить и запушить тег: `git tag v0.4.2 && git push origin v0.4.2`.
+3. Скачать artifacts: `gh run download <run-id> -D dist` и собрать `SHA256SUMS`.
+4. Собрать macOS локально (см. ниже) и добавить `.dmg` + `.app.tar.gz` + `.sig`.
+5. Сгенерировать `latest.json` из `.sig`-файлов и опубликовать: `gh release create v0.4.2 dist/* --title "Phonon 0.4.2" --notes-file notes.md`.
 
-macOS в CI по умолчанию пропускается: GitHub-hosted macOS runners в этом аккаунте висят в очереди. DMG и `.app.tar.gz` для ARM64 и Intel собираются локально и прикладываются к релизу после завершения workflow:
+macOS в CI по умолчанию пропускается: GitHub-hosted macOS runners в этом аккаунте висят в очереди. DMG и `.app.tar.gz` для ARM64 и Intel собираются локально:
 
 ```bash
 npm run tauri build -- --target aarch64-apple-darwin
