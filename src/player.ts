@@ -18,12 +18,23 @@ export class Player {
   private pos = -1;
   private listeners = new Map<EventName, Set<Listener>>();
   private frame = 0;
-  private fadeFrame = 0;
+  private clockToken = 0;
   private fadeRollback: (() => void) | null = null;
+  private fadeTimer = 0;
+  private fadeFailTimer = 0;
   private pauseTimer = 0;
   private fading = false;
   private vol = 0.85;
   private playedForId: string | null = null;
+  private pendingSeekMs: number | null = null;
+  private rebuilding = false;
+  private graphHadSignal = false;
+  private graphSilentFrames = 0;
+  private forceNative = false;
+  private wantsPlay = false;
+  private eqEnabled = false;
+  private eqGains = Array<number>(10).fill(0);
+  private normalize = false;
 
   playing = false;
   shuffle = false;
@@ -31,6 +42,15 @@ export class Player {
   crossfadeSecs = 2;
 
   constructor() {
+    this.bindDecks();
+    this.bindMediaSession();
+    // Re-arm a suspended/interrupted AudioContext from a real user gesture as
+    // early as possible, before a media key or delayed play request arrives.
+    window.addEventListener('pointerdown', () => this.resumeAudio(), { passive: true });
+    window.addEventListener('keydown', () => this.resumeAudio(), { passive: true });
+  }
+
+  private bindDecks(): void {
     this.decks.forEach((deck, index) => {
       const idx = index as 0 | 1;
       deck.preload = 'metadata';
@@ -55,6 +75,15 @@ export class Player {
       });
       deck.addEventListener('loadedmetadata', () => {
         if (idx !== this.activeDeck) return;
+        if (this.pendingSeekMs != null) {
+          const seek = this.pendingSeekMs;
+          this.pendingSeekMs = null;
+          try {
+            deck.currentTime = Math.min(seek / 1000, deck.duration || seek / 1000);
+          } catch {
+            // The media element may still reject a seek while loading.
+          }
+        }
         this.syncMediaPosition();
         this.emit('time');
         this.emit('state');
@@ -64,7 +93,6 @@ export class Player {
         this.emit('error');
       });
     });
-    this.bindMediaSession();
   }
 
   get audio(): HTMLAudioElement {
@@ -77,7 +105,14 @@ export class Player {
 
   /** Nudge Web Audio after sleep, device changes or returning to the window. */
   resumeAudio(): void {
-    this.graph.resume();
+    if (this.forceNative) this.setNativeVolumes();
+    else this.graph.resume();
+    // macOS can pause the media element while another app owns the audio
+    // session. If the user asked us to play, try to re-arm it without making
+    // them press play again. Explicit pauses clear `wantsPlay`.
+    if (this.wantsPlay && this.audio.paused && !this.audio.ended) {
+      this.startDeck(this.audio);
+    }
   }
 
   on(event: 'audio', listener: (metrics: AudioMetrics) => void): () => void;
@@ -184,6 +219,7 @@ export class Player {
 
   play(): void {
     if (!this.current) return;
+    this.wantsPlay = true;
     window.clearTimeout(this.pauseTimer);
     this.pauseTimer = 0;
     this.ensureGraph();
@@ -193,14 +229,42 @@ export class Player {
       this.graph.setDeckGain(this.activeDeck, 0, 0);
       this.graph.setDeckGain(this.activeDeck, 1, 0.09);
     }
-    void this.audio.play().catch(() => {
-      this.playing = false;
-      this.syncMediaPlayback('paused');
-      this.emit('state');
+    this.startDeck(this.audio);
+  }
+
+  /**
+   * Start an element with one retry. After another app owns the audio session
+   * WebKit can reject the first play() or leave it waiting until the graph is
+   * resumed; retrying after re-arming the graph recovers most of those cases.
+   */
+  private startDeck(deck: HTMLAudioElement, retry = true): void {
+    void deck.play().catch((error) => {
+      if (retry && this.audio === deck && this.current) {
+        this.graph.resume();
+        window.setTimeout(() => {
+          if (this.audio !== deck || !deck.paused || !this.current) return;
+          this.ensureGraph();
+          if (this.audio !== deck) {
+            this.startDeck(this.audio, false);
+            return;
+          }
+          if (this.graph.active) this.graph.setDeckGain(this.activeDeck, 1, 0);
+          this.startDeck(deck, false);
+        }, 320);
+        return;
+      }
+      if (this.audio === deck) {
+        this.playing = false;
+        this.wantsPlay = false;
+        this.syncMediaPlayback('paused');
+        this.emit('state');
+        console.warn('Playback failed:', error);
+      }
     });
   }
 
   pause(): void {
+    this.wantsPlay = false;
     window.clearTimeout(this.pauseTimer);
     this.pauseTimer = 0;
     if (this.graph.active && !this.audio.paused) {
@@ -251,9 +315,14 @@ export class Player {
     }
 
     this.cancelFade();
+    this.wantsPlay = false;
     this.audio.pause();
     this.audio.currentTime = 0;
+    this.playing = false;
+    this.syncMediaPlayback('paused');
+    this.stopClock();
     this.emit('time');
+    this.emit('state');
   }
 
   previous(): void {
@@ -302,11 +371,16 @@ export class Player {
   }
 
   setEq(enabled: boolean, gains: number[]): void {
-    this.graph.setEq(enabled, gains);
+    this.eqEnabled = enabled;
+    this.eqGains = gains.slice(0, 10);
+    if (this.forceNative && (enabled || this.normalize)) this.tryEnableGraph();
+    else this.graph.setEq(enabled, this.eqGains);
   }
 
   setNormalize(enabled: boolean): void {
-    this.graph.setNormalize(enabled);
+    this.normalize = enabled;
+    if (this.forceNative && (enabled || this.eqEnabled)) this.tryEnableGraph();
+    else this.graph.setNormalize(enabled);
   }
 
   setShuffle(enabled: boolean): void {
@@ -397,17 +471,108 @@ export class Player {
     this.emit('queue');
   }
 
+  private setNativeVolumes(): void {
+    this.decks[0].volume = this.vol;
+    this.decks[1].volume = this.vol;
+  }
+
   private ensureGraph(): void {
+    if (this.forceNative) {
+      this.setNativeVolumes();
+      return;
+    }
     if (this.graph.ensure(this.decks)) {
+      this.graphHadSignal = true;
+      this.graphSilentFrames = 0;
       this.graph.setVolume(this.vol);
+      this.graph.setEq(this.eqEnabled, this.eqGains);
+      this.graph.setNormalize(this.normalize);
       this.decks[0].volume = 1;
       this.decks[1].volume = 1;
-    } else {
-      // Web Audio may have become unavailable after a device change: keep at
-      // least native playback audible instead of leaving element volumes at 1.
-      this.decks[0].volume = this.vol;
-      this.decks[1].volume = this.vol;
+      return;
     }
+    if (this.graphHadSignal && !this.rebuilding) {
+      // The context was closed by WebKit. The old elements are still routed
+      // into that dead context, so native volume cannot rescue them: replace
+      // the whole output path.
+      this.rebuildAudioOutput(true);
+      return;
+    }
+    // Web Audio may have become unavailable after a device change: keep at
+    // least native playback audible instead of leaving element volumes at 1.
+    this.setNativeVolumes();
+  }
+
+  /**
+   * Rebuild the media elements after an AudioContext died. This is the last
+   * resort: MediaElementSource cannot be detached or recreated for the same
+   * element, so a fresh pair of elements is required. Start in native mode;
+   * enabling EQ/normalize later can re-arm Web Audio on the fresh elements.
+   */
+  private rebuildAudioOutput(nativeOnly: boolean): void {
+    if (this.rebuilding) return;
+    this.rebuilding = true;
+    const track = this.current;
+    const wasPlaying = this.wantsPlay || this.playing || (!!track && !this.audio.paused);
+    const position = this.position;
+
+    window.clearTimeout(this.pauseTimer);
+    this.pauseTimer = 0;
+    this.cancelFade();
+    const oldDecks = this.decks;
+    oldDecks.forEach((deck) => {
+      deck.pause();
+      deck.removeAttribute('src');
+      deck.load();
+    });
+
+    this.graph.dispose();
+    this.graph = new AudioGraph();
+    this.graphHadSignal = false;
+    this.graphSilentFrames = 0;
+    this.forceNative = nativeOnly;
+    this.wantsPlay = wasPlaying;
+    this.decks = [new Audio(), new Audio()];
+    this.bindDecks();
+    this.applyLoop();
+    this.setNativeVolumes();
+    this.pendingSeekMs = track && position > 0 ? position : null;
+
+    if (track) {
+      this.audio.src = api.fileUrl(track.path);
+      this.audio.load();
+      this.syncMediaMetadata(track);
+      this.emit('track');
+      this.emit('time');
+      if (wasPlaying) {
+        this.ensureGraph();
+        if (this.graph.active) this.graph.setDeckGain(this.activeDeck, 1, 0);
+        this.startDeck(this.audio, false);
+      }
+    } else {
+      this.playing = false;
+      this.syncMediaPlayback('none');
+      this.emit('state');
+    }
+    this.rebuilding = false;
+  }
+
+  /** Try to get the Web Audio path back after a native fallback. */
+  private tryEnableGraph(): void {
+    if (this.rebuilding || !this.current) return;
+    this.rebuilding = true;
+    this.forceNative = false;
+    this.graph.dispose();
+    this.graph = new AudioGraph();
+    this.graphHadSignal = false;
+    this.ensureGraph();
+    if (this.graphHadSignal) {
+      this.graph.setDeckGain(this.activeDeck, 1, 0);
+    } else {
+      this.forceNative = true;
+      this.setNativeVolumes();
+    }
+    this.rebuilding = false;
   }
 
   private buildOrder(startIndex: number): void {
@@ -434,10 +599,10 @@ export class Player {
 
   private cancelFade(): void {
     this.clearFadeRollback();
-    if (this.fadeFrame) {
-      cancelAnimationFrame(this.fadeFrame);
-      this.fadeFrame = 0;
-    }
+    window.clearTimeout(this.fadeTimer);
+    window.clearTimeout(this.fadeFailTimer);
+    this.fadeTimer = 0;
+    this.fadeFailTimer = 0;
     this.fading = false;
     const otherIdx: 0 | 1 = this.activeDeck === 0 ? 1 : 0;
     const other = this.decks[otherIdx];
@@ -451,10 +616,12 @@ export class Player {
   }
 
   private load(autoplay: boolean): void {
+    this.wantsPlay = autoplay;
     window.clearTimeout(this.pauseTimer);
     this.pauseTimer = 0;
     this.cancelFade();
     this.playedForId = null;
+    this.pendingSeekMs = null;
 
     const track = this.current;
     if (!track) {
@@ -466,6 +633,15 @@ export class Player {
       return;
     }
 
+    const deckBefore = this.audio;
+    this.ensureGraph();
+    // ensureGraph may have replaced the elements because WebKit killed the
+    // AudioContext; that path already loaded the track.
+    if (this.audio !== deckBefore) {
+      if (autoplay) this.play();
+      return;
+    }
+
     this.audio.src = api.fileUrl(track.path);
     this.audio.load();
     this.syncMediaMetadata(track);
@@ -473,18 +649,21 @@ export class Player {
     this.emit('time');
 
     if (autoplay) {
-      this.ensureGraph();
       if (this.graph.active) this.graph.setDeckGain(this.activeDeck, 1, 0);
-      void this.audio.play().catch(() => {
-        this.playing = false;
-        this.syncMediaPlayback('paused');
-        this.emit('state');
-      });
+      this.startDeck(this.audio);
     }
   }
 
   private startCrossfade(): void {
-    if (this.fading || !this.graph.active || this.crossfadeSecs <= 0 || this.repeat === 'one') return;
+    if (
+      this.fading ||
+      !this.graph.active ||
+      !this.graph.running ||
+      this.crossfadeSecs <= 0 ||
+      this.repeat === 'one'
+    ) {
+      return;
+    }
 
     const nextPos =
       this.pos + 1 < this.order.length ? this.pos + 1 : this.repeat === 'all' ? 0 : -1;
@@ -495,14 +674,15 @@ export class Player {
     const inIdx: 0 | 1 = outIdx === 0 ? 1 : 0;
     const outDeck = this.decks[outIdx];
     const inDeck = this.decks[inIdx];
+    const fadeMs = this.crossfadeSecs * 1000;
 
     const rollback = () => {
       if (!this.fading) return;
       this.fading = false;
-      if (this.fadeFrame) {
-        cancelAnimationFrame(this.fadeFrame);
-        this.fadeFrame = 0;
-      }
+      window.clearTimeout(this.fadeTimer);
+      window.clearTimeout(this.fadeFailTimer);
+      this.fadeTimer = 0;
+      this.fadeFailTimer = 0;
       this.clearFadeRollback();
       // activeDeck was switched before play() resolved: put it back on the
       // deck that is still actually producing sound.
@@ -516,6 +696,11 @@ export class Player {
       this.syncMediaMetadata(this.current);
       this.emit('track');
       this.emit('time');
+      // The outgoing track may have reached its end while the incoming deck
+      // was failing. In that case its `ended` event was ignored (it was no
+      // longer the active deck), so advance explicitly instead of going
+      // silent.
+      if (outDeck.ended) this.next(true);
     };
     inDeck.addEventListener('error', rollback);
     this.fadeRollback = rollback;
@@ -539,39 +724,48 @@ export class Player {
     this.emit('track');
     this.emit('time');
 
-    const fadeMs = this.crossfadeSecs * 1000;
+    this.fadeFailTimer = window.setTimeout(() => {
+      this.fadeFailTimer = 0;
+      if (!this.fading) return;
+      if (!this.graph.running) this.graph.resume();
+      if (inDeck.paused || inDeck.error || inDeck.currentTime < 0.05) rollback();
+    }, 1600);
+
     void inDeck
       .play()
       .then(() => {
-        const start = performance.now();
-        const step = () => {
+        if (!this.fading) return;
+        // Schedule the gain change on the audio timeline instead of driving it
+        // with requestAnimationFrame. rAF is throttled/paused while the app is
+        // in the background, which used to leave the old deck silent at 0 and
+        // the new deck inaudible at 1 — i.e. playback appeared to stop at the
+        // end of a track.
+        this.graph.setDeckGain(inIdx, 1, this.crossfadeSecs);
+        this.graph.setDeckGain(outIdx, 0, this.crossfadeSecs);
+        this.fadeTimer = window.setTimeout(() => {
+          this.fadeTimer = 0;
+          window.clearTimeout(this.fadeFailTimer);
+          this.fadeFailTimer = 0;
           if (!this.fading) return;
-          const p = Math.min(1, (performance.now() - start) / fadeMs);
-          this.graph.setDeckGain(inIdx, Math.sin((p * Math.PI) / 2), 0);
-          this.graph.setDeckGain(outIdx, Math.cos((p * Math.PI) / 2), 0);
-          if (p < 1) {
-            this.fadeFrame = requestAnimationFrame(step);
-          } else {
-            this.fadeFrame = 0;
-            this.fading = false;
-            this.clearFadeRollback();
-            outDeck.pause();
-            outDeck.removeAttribute('src');
-            outDeck.load();
-            this.graph.setDeckGain(outIdx, 0, 0);
-            this.graph.setDeckGain(inIdx, 1, 0);
-          }
-        };
-        this.fadeFrame = requestAnimationFrame(step);
+          this.fading = false;
+          this.clearFadeRollback();
+          outDeck.pause();
+          outDeck.removeAttribute('src');
+          outDeck.load();
+          this.graph.setDeckGain(outIdx, 0, 0);
+          this.graph.setDeckGain(inIdx, 1, 0);
+        }, fadeMs + 80);
       })
       .catch(rollback);
   }
 
   private startClock(): void {
     if (this.frame) return;
+    const token = ++this.clockToken;
     let lastTimeEmit = 0;
     let lastAudioEmit = 0;
     const tick = (now: number) => {
+      if (token !== this.clockToken) return;
       if (now - lastTimeEmit >= 100) {
         lastTimeEmit = now;
         this.emit('time');
@@ -579,6 +773,29 @@ export class Player {
       if (now - lastAudioEmit >= 32) {
         lastAudioEmit = now;
         this.emit('audio', this.graph.sample(this.playing));
+      }
+
+      // WebKit sometimes suspends or closes the AudioContext when another app
+      // takes over the system audio session. While the UI says we are playing,
+      // keep trying to resume it; if it stays dead, rebuild on the native path
+      // so the user hears audio again instead of a silent "playing" state.
+      if (this.playing && this.graphHadSignal && !this.forceNative) {
+        if (!this.graph.active) {
+          this.frame = 0;
+          this.rebuildAudioOutput(true);
+          return;
+        }
+        if (!this.graph.running) {
+          this.graph.resume();
+          this.graphSilentFrames += 1;
+          if (this.graphSilentFrames > 120) {
+            this.frame = 0;
+            this.rebuildAudioOutput(true);
+            return;
+          }
+        } else {
+          this.graphSilentFrames = 0;
+        }
       }
 
       const track = this.current;
@@ -593,6 +810,7 @@ export class Player {
           this.playing &&
           !this.fading &&
           this.graph.active &&
+          this.graph.running &&
           this.crossfadeSecs > 0 &&
           this.repeat !== 'one' &&
           dur > this.crossfadeSecs * 2 + 2 &&
@@ -602,12 +820,14 @@ export class Player {
         }
       }
 
+      if (token !== this.clockToken) return;
       this.frame = requestAnimationFrame(tick);
     };
     this.frame = requestAnimationFrame(tick);
   }
 
   private stopClock(): void {
+    this.clockToken += 1;
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.emit('time');

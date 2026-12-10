@@ -75,12 +75,38 @@ export class AudioGraph {
   };
 
   get active(): boolean {
-    return this.ctx !== null && !this.failed;
+    return this.ctx !== null && !this.failed && this.ctx.state !== 'closed';
+  }
+
+  /** True only while Web Audio is actually processing samples. */
+  get running(): boolean {
+    return this.ctx?.state === 'running';
   }
 
   /** Called when the window regains focus or media playback restarts. */
   resume(): void {
     if (this.ctx) this.resumeContext(this.ctx);
+  }
+
+  /** Release a dead context before the player replaces its media elements. */
+  dispose(): void {
+    const ctx = this.ctx;
+    this.ctx = null;
+    this.deckGains = null;
+    this.sumGain = null;
+    this.limiter = null;
+    this.filters = [];
+    this.analyser = null;
+    this.masterGain = null;
+    this.bins = null;
+    this.decks = null;
+    if (ctx) {
+      try {
+        void ctx.close().catch(() => {});
+      } catch {
+        // The context may already be closed by WebKit.
+      }
+    }
   }
 
   /** macOS/WKWebView reports `interrupted` after a device change or sleep. */

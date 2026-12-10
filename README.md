@@ -84,7 +84,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 Workflow [.github/workflows/release.yml](.github/workflows/release.yml) собирает артефакты под macOS (ARM64 + Intel), Windows и Linux при пуше тега вида `v*` и публикует GitHub Release:
 
 1. Повысить версию в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml`.
-2. Поставить и запушить тег: `git tag v0.4.0 && git push origin v0.4.0`.
+2. Поставить и запушить тег: `git tag v0.4.1 && git push origin v0.4.1`.
 
 Релиз содержит:
 

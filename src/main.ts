@@ -3244,12 +3244,12 @@ player.on('error', () => {
 // WKWebView can leave the audio session interrupted after sleep, a device
 // switch, or returning from another app; re-arm it on the next user activity.
 window.addEventListener('focus', () => {
-  if (player.playing) player.resumeAudio();
+  player.resumeAudio();
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     void flushListenSession();
-  } else if (player.playing) {
+  } else {
     player.resumeAudio();
   }
   if (listenSession) listenSession.lastTick = Date.now();
