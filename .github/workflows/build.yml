@@ -55,10 +55,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            bundles: app
-            artifact: Phonon-macos
-            path: src-tauri/target/release/bundle/macos
           - platform: ubuntu-22.04
             bundles: appimage
             artifact: Phonon-linux

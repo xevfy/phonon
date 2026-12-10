@@ -20,10 +20,12 @@ jobs:
       - run: npm run build
 
   rust:
+    # GitHub-hosted macOS runners в этом аккаунте недоступны (jobs висят в
+    # очереди), macOS проверяется локально.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        os: [ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

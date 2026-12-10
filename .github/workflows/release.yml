@@ -1,5 +1,10 @@
 name: Release
 
+# Собирает установщики для Linux/Windows и публикует GitHub Release.
+# macOS собирается локально (см. README) или job'ом `macos` при repository
+# variable BUILD_MACOS=true: GitHub-hosted macOS runners в этом аккаунте
+# висят в очереди, поэтому по умолчанию они пропускаются.
+
 on:
   push:
     tags:
@@ -9,18 +14,18 @@ on:
 permissions:
   contents: write
 
+env:
+  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
 jobs:
   publish-tauri:
+    name: publish-tauri (${{ matrix.platform }})
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin
           - platform: ubuntu-22.04
             target: ''
             args: ''
@@ -65,8 +70,6 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: Phonon v__VERSION__
@@ -111,10 +114,58 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath "Phonon-$version-windows-x86_64.zip" -Force
           gh release upload "v$version" "Phonon-$version-windows-x86_64.zip" --clobber
 
+  macos:
+    name: macos (${{ matrix.target }})
+    # GitHub-hosted macOS runners недоступны в этом аккаунте (jobs висят в
+    # очереди). macOS-сборки делаются локально; включить этот job можно
+    # repository variable BUILD_MACOS=true, если runner снова доступен.
+    if: vars.BUILD_MACOS == 'true'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Build and upload macOS bundles
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Phonon v__VERSION__
+          releaseDraft: true
+          generateReleaseNotes: true
+          retryAttempts: 3
+          updaterJsonPreferNsis: true
+          releaseAssetNamePattern: '[name]-[version]-[platform]-[arch][ext]'
+          args: --target ${{ matrix.target }}
+
   finalize:
-    needs: publish-tauri
+    needs: [publish-tauri, macos]
     runs-on: ubuntu-latest
-    if: ${{ always() && needs.publish-tauri.result == 'success' }}
+    if: always() && needs.publish-tauri.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     steps:
       - uses: actions/checkout@v4
 

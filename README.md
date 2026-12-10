@@ -79,12 +79,21 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-## Выпуск релиза (CI)
+## Выпуск релиза
 
-Workflow [.github/workflows/release.yml](.github/workflows/release.yml) собирает артефакты под macOS (ARM64 + Intel), Windows и Linux при пуше тега вида `v*` и публикует GitHub Release:
+Workflow [.github/workflows/release.yml](.github/workflows/release.yml) собирает артефакты под Windows и Linux при пуше тега вида `v*` и публикует GitHub Release:
 
 1. Повысить версию в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml`.
 2. Поставить и запушить тег: `git tag v0.4.2 && git push origin v0.4.2`.
+
+macOS в CI по умолчанию пропускается: GitHub-hosted macOS runners в этом аккаунте висят в очереди. DMG и `.app.tar.gz` для ARM64 и Intel собираются локально и прикладываются к релизу после завершения workflow:
+
+```bash
+npm run tauri build -- --target aarch64-apple-darwin
+npm run tauri build -- --target x86_64-apple-darwin
+```
+
+Ключ обновлений для локальной сборки берётся из `~/.tauri/`: переменные `TAURI_SIGNING_PRIVATE_KEY` и `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Если macOS-runner снова станет доступен, job `macos` можно включить repository variable `BUILD_MACOS=true`.
 
 Релиз содержит:
 
