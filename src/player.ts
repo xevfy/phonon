@@ -1,7 +1,7 @@
 import { type RepeatMode, type Settings, type Track, api } from './api';
 import { AudioGraph, type AudioMetrics } from './eq';
 
-type EventName = 'track' | 'time' | 'state' | 'queue' | 'error' | 'audio' | 'played';
+type EventName = 'track' | 'time' | 'state' | 'queue' | 'error' | 'audio' | 'played' | 'loop';
 type Listener = (...args: never[]) => void;
 
 /**
@@ -26,6 +26,9 @@ export class Player {
   private fading = false;
   private vol = 0.85;
   private playedForId: string | null = null;
+  private clockTrackId: string | null = null;
+  private clockPos = 0;
+  private seekAt = 0;
   private pendingSeekMs: number | null = null;
   private rebuilding = false;
   private graphHadSignal = false;
@@ -117,6 +120,7 @@ export class Player {
 
   on(event: 'audio', listener: (metrics: AudioMetrics) => void): () => void;
   on(event: 'played', listener: (track: Track) => void): () => void;
+  on(event: 'loop', listener: () => void): () => void;
   on(event: Exclude<EventName, 'audio' | 'played'>, listener: () => void): () => void;
   on(event: EventName, listener: Listener): () => void {
     let set = this.listeners.get(event);
@@ -329,6 +333,7 @@ export class Player {
     if (!this.current) return;
     if (this.audio.currentTime > 3) {
       this.audio.currentTime = 0;
+      this.seekAt = performance.now();
       this.emit('time');
       return;
     }
@@ -338,6 +343,7 @@ export class Player {
       return;
     }
     this.audio.currentTime = 0;
+    this.seekAt = performance.now();
     this.emit('time');
   }
 
@@ -346,6 +352,7 @@ export class Player {
     if (Number.isFinite(this.audio.duration)) {
       this.audio.currentTime = Math.min(seconds, this.audio.duration);
     }
+    this.seekAt = performance.now();
     this.syncMediaPosition();
     this.emit('time');
   }
@@ -801,6 +808,28 @@ export class Player {
       const track = this.current;
       const dur = this.audio.duration;
       const cur = this.audio.currentTime;
+      if (track && track.id !== this.clockTrackId) {
+        // A different track occupies the deck: rebase the loop detector.
+        this.clockTrackId = track.id;
+        this.clockPos = cur;
+      } else if (
+        track &&
+        this.repeat === 'one' &&
+        Number.isFinite(dur) &&
+        dur > 2 &&
+        cur < 1 &&
+        this.clockPos > dur - 2 &&
+        this.clockPos - cur > 1 &&
+        performance.now() - this.seekAt > 750
+      ) {
+        // Native element looping rewinds currentTime without firing `ended`,
+        // so the play counter and listening session have to be rotated here.
+        this.clockPos = cur;
+        this.playedForId = null;
+        this.emit('loop');
+      } else {
+        this.clockPos = cur;
+      }
       if (track && Number.isFinite(dur) && dur > 0) {
         if (this.playedForId !== track.id && cur >= Math.min(12, dur * 0.35)) {
           this.playedForId = track.id;

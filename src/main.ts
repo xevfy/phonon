@@ -3237,6 +3237,17 @@ player.on('played', (track) => {
   void flushListenSession();
 });
 
+player.on('loop', () => {
+  // Repeat-one restarts inside the native audio element, so each pass needs a
+  // fresh listening session for the statistics view.
+  const track = player.current;
+  if (listenSession) {
+    void flushListenSession();
+    listenSession = null;
+  }
+  if (track && player.playing) beginListenSession(track);
+});
+
 player.on('error', () => {
   snackbar('Не удалось воспроизвести файл — возможно, формат не поддерживается');
 });
