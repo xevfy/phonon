@@ -817,9 +817,9 @@ export class Player {
         this.repeat === 'one' &&
         Number.isFinite(dur) &&
         dur > 2 &&
-        cur < 1 &&
-        this.clockPos > dur - 2 &&
-        this.clockPos - cur > 1 &&
+        cur < dur * 0.25 &&
+        this.clockPos > dur * 0.75 &&
+        this.clockPos - cur > Math.min(1, dur * 0.1) &&
         performance.now() - this.seekAt > 750
       ) {
         // Native element looping rewinds currentTime without firing `ended`,
