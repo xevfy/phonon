@@ -1,6 +1,6 @@
 [package]
 name = "phonon"
-version = "0.4.3"
+version = "0.4.4"
 description = "Phonon — a local music player"
 authors = ["xevfy"]
 edition = "2024"

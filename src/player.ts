@@ -91,6 +91,13 @@ export class Player {
         this.emit('time');
         this.emit('state');
       });
+      deck.addEventListener('timeupdate', () => {
+        if (idx !== this.activeDeck) return;
+        // `timeupdate` comes from the media element's own clock, so progress
+        // keeps being checked even when the window is hidden and the rAF
+        // clock is paused.
+        if (this.playing) this.checkProgress();
+      });
       deck.addEventListener('error', () => {
         if (idx !== this.activeDeck) return;
         this.emit('error');
@@ -805,49 +812,7 @@ export class Player {
         }
       }
 
-      const track = this.current;
-      const dur = this.audio.duration;
-      const cur = this.audio.currentTime;
-      if (track && track.id !== this.clockTrackId) {
-        // A different track occupies the deck: rebase the loop detector.
-        this.clockTrackId = track.id;
-        this.clockPos = cur;
-      } else if (
-        track &&
-        this.repeat === 'one' &&
-        Number.isFinite(dur) &&
-        dur > 2 &&
-        cur < dur * 0.25 &&
-        this.clockPos > dur * 0.75 &&
-        this.clockPos - cur > Math.min(1, dur * 0.1) &&
-        performance.now() - this.seekAt > 750
-      ) {
-        // Native element looping rewinds currentTime without firing `ended`,
-        // so the play counter and listening session have to be rotated here.
-        this.clockPos = cur;
-        this.playedForId = null;
-        this.emit('loop');
-      } else {
-        this.clockPos = cur;
-      }
-      if (track && Number.isFinite(dur) && dur > 0) {
-        if (this.playedForId !== track.id && cur >= Math.min(12, dur * 0.35)) {
-          this.playedForId = track.id;
-          this.emit('played', track);
-        }
-        if (
-          this.playing &&
-          !this.fading &&
-          this.graph.active &&
-          this.graph.running &&
-          this.crossfadeSecs > 0 &&
-          this.repeat !== 'one' &&
-          dur > this.crossfadeSecs * 2 + 2 &&
-          dur - cur <= this.crossfadeSecs
-        ) {
-          this.startCrossfade();
-        }
-      }
+      this.checkProgress();
 
       if (token !== this.clockToken) return;
       this.frame = requestAnimationFrame(tick);
@@ -861,6 +826,67 @@ export class Player {
     this.frame = 0;
     this.emit('time');
     this.emit('audio', this.graph.sample(false));
+  }
+
+  /**
+   * Play counting and repeat-one detection, shared by the rAF clock and the
+   * media element's own events.
+   *
+   * macOS pauses requestAnimationFrame as soon as the window is not visible
+   * (minimised, fully covered, another Space). The listening-time timer keeps
+   * running, so without this method the stats would accrue minutes while the
+   * play counter silently missed every loop pass. Media `timeupdate` and the
+   * 1 s UI timer fire from the element's own clock and call this too.
+   */
+  private checkProgress(): void {
+    const track = this.current;
+    const dur = this.audio.duration;
+    const cur = this.audio.currentTime;
+    if (track && track.id !== this.clockTrackId) {
+      // A different track occupies the deck: rebase the loop detector.
+      this.clockTrackId = track.id;
+      this.clockPos = cur;
+    } else if (
+      track &&
+      this.repeat === 'one' &&
+      Number.isFinite(dur) &&
+      dur > 2 &&
+      cur < dur * 0.25 &&
+      this.clockPos > dur * 0.75 &&
+      this.clockPos - cur > Math.min(1, dur * 0.1) &&
+      performance.now() - this.seekAt > 750
+    ) {
+      // Native element looping rewinds currentTime without firing `ended`,
+      // so the play counter and listening session have to be rotated here.
+      this.clockPos = cur;
+      this.playedForId = null;
+      this.emit('loop');
+    } else {
+      this.clockPos = cur;
+    }
+    if (track && Number.isFinite(dur) && dur > 0) {
+      if (this.playedForId !== track.id && cur >= Math.min(12, dur * 0.35)) {
+        this.playedForId = track.id;
+        this.emit('played', track);
+      }
+      if (
+        this.playing &&
+        !this.fading &&
+        this.graph.active &&
+        this.graph.running &&
+        this.crossfadeSecs > 0 &&
+        this.repeat !== 'one' &&
+        dur > this.crossfadeSecs * 2 + 2 &&
+        dur - cur <= this.crossfadeSecs
+      ) {
+        this.startCrossfade();
+      }
+    }
+  }
+
+  /** Progress check for callers outside the rAF clock (timers keep running while the window is hidden). */
+  tick(): void {
+    if (this.playing) this.checkProgress();
   }
 
   private bindMediaSession(): void {

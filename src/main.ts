@@ -285,6 +285,9 @@ async function loadListeningStats(): Promise<void> {
 }
 
 function tickListenSession(): void {
+  // The rAF clock is paused while the window is hidden; timers are not. Keep
+  // play counting and repeat-one detection fed from here too.
+  player.tick();
   const now = Date.now();
   const track = player.current;
   if (!track) {
