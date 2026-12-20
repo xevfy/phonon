@@ -180,12 +180,14 @@ export function artistAlbums(albums: Album[], name: string): Album[] {
 }
 
 export type StatsRange = '7d' | '30d' | 'all';
+export type NavLayout = 'rail' | 'top' | 'bottom';
 
 export interface Ctx {
   tracks: Track[];
   albums: Album[];
   playlists: Playlist[];
   settings: Settings;
+  navLayout: NavLayout;
   stats: ListeningStats | null;
   statsRange: StatsRange;
   statsLoading: boolean;
@@ -1490,6 +1492,7 @@ export function settingsView(ctx: Ctx): string {
   const totalMs = ctx.tracks.reduce((sum, track) => sum + track.durationMs, 0);
   const favorites = ctx.tracks.filter((track) => track.favorite).length;
   const mode = ctx.settings.mode;
+  const navLayout = ctx.navLayout;
 
   return `
     <div class="page-header">
@@ -1508,6 +1511,15 @@ export function settingsView(ctx: Ctx): string {
           <button data-act="mode" data-value="system" class="${mode === 'system' ? 'active' : ''}" role="tab">${icon('brightness_auto')}Системная</button>
           <button data-act="mode" data-value="light" class="${mode === 'light' ? 'active' : ''}" role="tab">${icon('light_mode')}Светлая</button>
           <button data-act="mode" data-value="dark" class="${mode === 'dark' ? 'active' : ''}" role="tab">${icon('dark_mode')}Тёмная</button>
+        </div>
+
+        <div>
+          <div class="ts-label-medium muted" style="margin-bottom:8px">Навигация</div>
+          <div class="segmented" role="tablist" aria-label="Расположение навигации">
+            <button data-act="nav-layout" data-value="rail" class="${navLayout === 'rail' ? 'active' : ''}" role="tab">${icon('splitscreen_left')}Сбоку</button>
+            <button data-act="nav-layout" data-value="top" class="${navLayout === 'top' ? 'active' : ''}" role="tab">${icon('splitscreen_top')}Сверху</button>
+            <button data-act="nav-layout" data-value="bottom" class="${navLayout === 'bottom' ? 'active' : ''}" role="tab">${icon('splitscreen_bottom')}Снизу</button>
+          </div>
         </div>
 
         <div>

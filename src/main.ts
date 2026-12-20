@@ -63,6 +63,7 @@ import {
   type Album,
   type AlbumSort,
   type Ctx,
+  type NavLayout,
   type StatsRange,
   type TrackSort,
   albumIdOf,
@@ -112,6 +113,7 @@ interface AppState {
   albums: Album[];
   playlists: Playlist[];
   settings: Settings;
+  navLayout: NavLayout;
   view: View;
   history: View[];
   search: string;
@@ -138,6 +140,20 @@ interface AppState {
 const SAVED_TRACK_SORT = localStorage.getItem('phonon.trackSort') as TrackSort | null;
 const SAVED_ALBUM_SORT = localStorage.getItem('phonon.albumSort') as AlbumSort | null;
 const SAVED_STATS_RANGE = localStorage.getItem('phonon.statsRange') as StatsRange | null;
+const SAVED_NAV_LAYOUT = localStorage.getItem('phonon.navLayout') as NavLayout | null;
+
+const NAV_LAYOUT_ORDER: NavLayout[] = ['rail', 'top', 'bottom'];
+const NAV_LAYOUT_LABEL: Record<NavLayout, string> = {
+  rail: 'Сбоку',
+  top: 'Сверху',
+  bottom: 'Снизу',
+};
+const NAV_LAYOUT_ICON: Record<NavLayout, string> = {
+  rail: 'splitscreen_left',
+  top: 'splitscreen_top',
+  bottom: 'splitscreen_bottom',
+};
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
 const state: AppState = {
   tracks: [],
@@ -159,6 +175,8 @@ const state: AppState = {
     vizMode: 'ring',
     telemetryEnabled: true,
   },
+  navLayout:
+    SAVED_NAV_LAYOUT && NAV_LAYOUT_ORDER.includes(SAVED_NAV_LAYOUT) ? SAVED_NAV_LAYOUT : 'rail',
   view: { kind: 'home' },
   history: [],
   search: '',
@@ -341,7 +359,7 @@ function shell(): void {
         <div class="rail-brand" title="Phonon"><img src="${phononLogo}" alt="" /></div>
         <div id="rail-nav"></div>
         <div class="rail-spacer"></div>
-        <button class="rail-item" data-act="nav" data-view="settings" id="rail-settings">
+        <button class="rail-item" data-act="nav" data-view="settings" id="rail-settings" title="Настройки">
           <span class="pill">${icon('settings')}</span>
           <span class="rail-label">Настройки</span>
         </button>
@@ -387,11 +405,14 @@ function shell(): void {
 
   document.getElementById('rail-nav')!.innerHTML = NAV_ITEMS.map(
     (item) => `
-      <button class="rail-item" data-act="nav" data-view="${viewKey(item.view)}">
+      <button class="rail-item" data-act="nav" data-view="${viewKey(item.view)}" title="${item.label}">
         <span class="pill">${icon(item.icon)}</span>
         <span class="rail-label">${item.label}</span>
       </button>`,
   ).join('');
+
+  if (IS_MAC) document.documentElement.dataset.os = 'mac';
+  applyNavLayout(state.navLayout);
 
   const search = document.getElementById('search-input') as HTMLInputElement;
   search.addEventListener('input', () => {
@@ -435,12 +456,32 @@ function viewKey(view: View): string {
 // Rendering
 // ---------------------------------------------------------------------------
 
+function applyNavLayout(layout: NavLayout): void {
+  document.documentElement.dataset.nav = layout;
+  const rail = document.getElementById('rail');
+  if (rail) {
+    if (layout === 'bottom') rail.removeAttribute('data-tauri-drag-region');
+    else rail.setAttribute('data-tauri-drag-region', '');
+  }
+  requestAnimationFrame(syncScrollMask);
+}
+
+function setNavLayout(layout: NavLayout): void {
+  if (state.navLayout === layout) return;
+  state.navLayout = layout;
+  localStorage.setItem('phonon.navLayout', layout);
+  applyNavLayout(layout);
+  if (state.view.kind === 'settings') renderView(false);
+  snackbar(`Навигация: ${NAV_LAYOUT_LABEL[layout].toLowerCase()}`);
+}
+
 function ctx(): Ctx {
   return {
     tracks: state.tracks,
     albums: state.albums,
     playlists: state.playlists,
     settings: state.settings,
+    navLayout: state.navLayout,
     search: state.search,
     favoritesOnly: state.favoritesOnly,
     genreFilter: state.genreFilter,
@@ -2212,6 +2253,12 @@ function triggerPalette(): void {
         icon: isDarkNow(state.settings.mode) ? 'light_mode' : 'dark_mode',
         run: () => setMode(isDarkNow(state.settings.mode) ? 'light' : 'dark'),
       },
+      ...NAV_LAYOUT_ORDER.filter((layout) => layout !== state.navLayout).map((layout) => ({
+        id: `nav-${layout}`,
+        label: `Навигация: ${NAV_LAYOUT_LABEL[layout].toLowerCase()}`,
+        icon: NAV_LAYOUT_ICON[layout],
+        run: () => setNavLayout(layout),
+      })),
       {
         id: 'shuffle-all',
         label: 'Перемешать всю библиотеку',
@@ -2681,6 +2728,12 @@ document.addEventListener('click', (event) => {
     case 'mode':
       setMode((target.dataset.value ?? 'system') as Settings['mode']);
       break;
+
+    case 'nav-layout': {
+      const next = target.dataset.value as NavLayout | undefined;
+      if (next && NAV_LAYOUT_ORDER.includes(next)) setNavLayout(next);
+      break;
+    }
 
     case 'seed':
       if (target.dataset.value) setSeed(target.dataset.value);
