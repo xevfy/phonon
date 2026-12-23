@@ -26,10 +26,12 @@ import {
   type DownloaderStatus,
   type DuplicateMode,
   type ImportProgress,
+  type ImportTrackMeta,
   type ListenSession,
   type ListeningStats,
   type LyricsPayload,
   type Playlist,
+  type RemoteSearchItem,
   type Settings,
   type Track,
   type VizMode,
@@ -2647,10 +2649,14 @@ document.addEventListener('click', (event) => {
     case 'menu-queue': {
       const track = state.tracks.find((item) => item.id === id);
       if (track) {
-        const queue = player.orderedQueue;
-        const head = queue.slice(0, player.currentIndex + 1);
-        player.setQueue([...head, track, ...queue.slice(player.currentIndex + 1)], head.length, true);
-        snackbar('Трек заиграет следующим');
+        const result = player.playNext(track);
+        snackbar(
+          result === 'current'
+            ? 'Этот трек уже играет'
+            : result === 'started'
+              ? `Включён «${track.title}»`
+              : 'Трек заиграет следующим',
+        );
       }
       closeMenu();
       break;
@@ -3329,20 +3335,41 @@ window.addEventListener('beforeunload', () => {
 // Boot
 // ---------------------------------------------------------------------------
 
+type ImportTab = 'search' | 'link' | 'jobs';
+
 interface ImportJob {
   id: string;
   label: string;
   query: string;
   running: boolean;
   failed: boolean;
+  cancelled: boolean;
   progress: ImportProgress;
   logs: string[];
+  importedTracks: Track[];
+  playlistId: string | null;
+  error: string | null;
+  opts: {
+    targetDir: string | null;
+    format: 'mp3' | 'opus' | 'm4a' | 'flac';
+    cookiesBrowser: string | null;
+    duplicateMode: DuplicateMode;
+    meta?: ImportTrackMeta;
+  };
 }
 
 const importJobs = new Map<string, ImportJob>();
-let selectedImportJobId: string | null = null;
+const expandedLogJobIds = new Set<string>();
 let importJobSeq = 0;
-let importLastQuery = '';
+let importSearchQuery = '';
+let importSearchResults: RemoteSearchItem[] = [];
+let importSearchLoading = false;
+let importSearchError: string | null = null;
+let importSearchSearched = false;
+let importSearchSeq = 0;
+let importLinkInput = '';
+let importActiveTab: ImportTab = 'search';
+let importOptsExpanded = false;
 let activeImportDialog: HTMLElement | null = null;
 let wavyRaf = 0;
 let wavyLastMs = 0;
@@ -3367,11 +3394,52 @@ function emptyImportProgress(jobId: string, title: string): ImportProgress {
 
 function deriveJobLabel(source: string): string {
   const clean = source.trim();
-  if (/music\.yandex\./i.test(clean)) return 'Яндекс';
+  if (/music\.yandex\./i.test(clean)) return 'Яндекс Музыка';
   if (/open\.spotify\.com/i.test(clean)) return 'Spotify';
-  if (/list=lm\b|^lm$/i.test(clean)) return 'YouTube LM';
+  if (/soundcloud\.com/i.test(clean)) return 'SoundCloud';
+  if (/list=lm\b|^lm$/i.test(clean)) return 'YouTube · Мне нравится';
+  if (/music\.youtube\.com/i.test(clean)) return 'YouTube Music';
   if (/youtube\.com|youtu\.be/i.test(clean)) return 'YouTube';
-  return clean.length > 20 ? `${clean.slice(0, 19)}…` : clean;
+  return clean.length > 28 ? `${clean.slice(0, 27)}…` : clean;
+}
+
+function detectSource(raw: string): { kind: 'url' | 'lm' | 'text'; label: string; hint: string; needsCookies?: boolean } | null {
+  const q = raw.trim();
+  if (!q) return null;
+  if (/^(lm|list=lm)$/i.test(q)) {
+    return { kind: 'lm', label: 'YouTube Music · Мне нравится', hint: 'Нужны cookies браузера', needsCookies: true };
+  }
+  if (/^https?:\/\//i.test(q)) {
+    if (/music\.yandex\./i.test(q)) {
+      const sub = /playlist/i.test(q) ? 'плейлист' : /album/i.test(q) ? 'альбом' : /track/i.test(q) ? 'трек' : 'ссылка';
+      return { kind: 'url', label: `Яндекс Музыка · ${sub}`, hint: 'Для закрытых плейлистов нужны cookies', needsCookies: true };
+    }
+    if (/open\.spotify\.com/i.test(q)) {
+      const sub = /playlist/i.test(q) ? 'плейлист' : /album/i.test(q) ? 'альбом' : /track/i.test(q) ? 'трек' : 'ссылка';
+      return { kind: 'url', label: `Spotify · ${sub}`, hint: 'Треки найдутся через YouTube' };
+    }
+    if (/soundcloud\.com/i.test(q)) {
+      return { kind: 'url', label: 'SoundCloud', hint: 'Прямая загрузка' };
+    }
+    if (/music\.youtube\.com/i.test(q)) {
+      const isLm = /list=lm\b/i.test(q);
+      return {
+        kind: 'url',
+        label: isLm ? 'YouTube Music · Мне нравится' : /list=/i.test(q) ? 'YouTube Music · плейлист' : 'YouTube Music',
+        hint: isLm ? 'Нужны cookies браузера' : 'Прямая загрузка с обложкой',
+        needsCookies: isLm,
+      };
+    }
+    if (/youtube\.com|youtu\.be/i.test(q)) {
+      return {
+        kind: 'url',
+        label: /list=/i.test(q) ? 'YouTube · плейлист' : 'YouTube · видео',
+        hint: 'Скачается аудиодорожка и обложка',
+      };
+    }
+    return { kind: 'url', label: 'Ссылка', hint: 'Попробую скачать через yt-dlp' };
+  }
+  return { kind: 'text', label: 'Поиск', hint: 'Похоже на название трека' };
 }
 
 function getRunningImportJobs(): ImportJob[] {
@@ -3382,14 +3450,13 @@ function getRunningImportJobs(): ImportJob[] {
   return out;
 }
 
-function getSelectedImportJob(): ImportJob | null {
-  if (selectedImportJobId && importJobs.has(selectedImportJobId)) {
-    return importJobs.get(selectedImportJobId)!;
+function latestJobForUrl(url: string): ImportJob | null {
+  const clean = url.trim();
+  let match: ImportJob | null = null;
+  for (const job of importJobs.values()) {
+    if (job.query === clean) match = job;
   }
-  const running = getRunningImportJobs();
-  if (running.length > 0) return running[running.length - 1];
-  const all = [...importJobs.values()];
-  return all.length > 0 ? all[all.length - 1] : null;
+  return match;
 }
 
 function isImportIndeterminate(p: ImportProgress): boolean {
@@ -3592,109 +3659,214 @@ function logLineClass(line: string): string {
   return '';
 }
 
+function renderImportJobCard(j: ImportJob): string {
+  const { stage, title, done, total, downloaded, skipped, replaced, failed } = j.progress;
+  const pct = Math.max(4, Math.min(100, Math.round(calcImportFraction(j.progress) * 100)));
+  const indeterminate = j.running && isImportIndeterminate(j.progress);
+  const stateCls = j.running ? 'is-running' : j.cancelled ? 'is-cancel' : j.failed ? 'is-err' : 'is-done';
+  const stateLabel = j.running ? 'Качается' : j.cancelled ? 'Отменено' : j.failed ? 'Ошибка' : 'Готово';
+  const countText = total > 1 ? `${Math.min(done, total)} / ${total}` : !indeterminate && !j.running && j.importedTracks.length > 0 ? `${j.importedTracks.length} тр.` : '';
+  const stageText = j.running
+    ? stage || 'Обработка…'
+    : j.error
+      ? j.error
+      : [stage && stage !== 'Готово' ? stage : '', countText].filter(Boolean).join(' · ') || 'Завершено';
+  const subText = j.running
+    ? title && title !== j.query
+      ? title
+      : 'Подготовка…'
+    : title && title !== j.query && !j.error
+      ? title
+      : '';
+
+  const badges: string[] = [];
+  if (downloaded > 0) badges.push(`<span class="imp-stat ok">✓ ${downloaded}</span>`);
+  if (replaced > 0) badges.push(`<span class="imp-stat replace">↻ ${replaced}</span>`);
+  if (skipped > 0) badges.push(`<span class="imp-stat">⏭ ${skipped}</span>`);
+  if (failed > 0) badges.push(`<span class="imp-stat err">✕ ${failed}</span>`);
+
+  const logOpen = expandedLogJobIds.has(j.id);
+  const logHtml = logOpen && j.logs.length > 0
+    ? `<div class="imp-log dl-job-log" data-job-log="${esc(j.id)}">${j.logs
+        .map((line) => `<div class="imp-log-line ${logLineClass(line)}">${esc(line)}</div>`)
+        .join('')}</div>`
+    : '';
+
+  return `
+    <div class="dl-job ${stateCls}" data-job-id="${esc(j.id)}">
+      <div class="dl-job-top">
+        <span class="dl-job-ico">${icon(j.running ? 'progress_activity' : j.failed || j.cancelled ? 'error' : j.playlistId ? 'queue_music' : 'check_circle', j.running ? 'dl-spin' : '')}</span>
+        <div class="dl-job-meta">
+          <div class="dl-job-name truncate" title="${esc(j.query)}">${esc(j.label)}</div>
+          <div class="dl-job-stage ts-body-small muted truncate">${esc(stageText)}${countText && j.running ? ` · ${countText}` : ''}${subText ? ` — ${esc(subText)}` : ''}</div>
+        </div>
+        <span class="dl-job-pill">${stateLabel}</span>
+      </div>
+      ${
+        j.running || (j.failed && pct > 4)
+          ? `<div class="scanbar dl-bar${indeterminate ? ' is-indeterminate' : ''}"><i style="width:${indeterminate ? 36 : pct}%"></i></div>`
+          : ''
+      }
+      <div class="dl-job-foot">
+        <div class="imp-stats">${badges.join('')}</div>
+        <div class="dl-job-btns">
+          ${
+            j.logs.length > 0
+              ? `<button type="button" class="dl-mini-btn" data-job-act="toggle-log" data-job-id="${esc(j.id)}">${icon('terminal')}<span>Лог (${j.logs.length})</span></button>`
+              : ''
+          }
+          ${
+            j.running
+              ? `<button type="button" class="dl-mini-btn danger" data-job-act="cancel" data-job-id="${esc(j.id)}">${icon('cancel')}<span>Отмена</span></button>`
+              : ''
+          }
+          ${
+            !j.running && (j.failed || j.cancelled)
+              ? `<button type="button" class="dl-mini-btn" data-job-act="retry" data-job-id="${esc(j.id)}">${icon('replay')}<span>Повтор</span></button>`
+              : ''
+          }
+          ${
+            !j.running && j.playlistId
+              ? `<button type="button" class="dl-mini-btn primary" data-job-act="open-playlist" data-job-id="${esc(j.id)}">${icon('playlist_play')}<span>Открыть</span></button>`
+              : !j.running && j.importedTracks.length > 0
+                ? `<button type="button" class="dl-mini-btn primary" data-job-act="play" data-job-id="${esc(j.id)}">${icon('play_arrow')}<span>Слушать</span></button>`
+                : ''
+          }
+        </div>
+      </div>
+      ${logHtml}
+    </div>`;
+}
+
+function renderSearchRowActionHtml(url: string, idx: number, canDownload: boolean): string {
+  const job = latestJobForUrl(url);
+  if (job?.running) {
+    return `<button type="button" class="dl-hit-btn is-running" data-dl-jump-jobs="1">${icon('progress_activity', 'dl-spin')}<span>Качаю…</span></button>`;
+  }
+  if (job && !job.failed && !job.cancelled && job.importedTracks.length > 0) {
+    return `<button type="button" class="dl-hit-btn is-done" data-dl-play-job="${esc(job.id)}" title="Воспроизвести">${icon('play_arrow')}<span>Слушать</span></button>`;
+  }
+  if (job && (job.failed || job.cancelled)) {
+    return `<button type="button" class="dl-hit-btn is-err" data-dl-idx="${idx}" ${canDownload ? '' : 'disabled'}>${icon('replay')}<span>Повтор</span></button>`;
+  }
+  return `<button type="button" class="dl-hit-btn" data-dl-idx="${idx}" ${canDownload ? '' : 'disabled'}>${icon('download')}<span>Скачать</span></button>`;
+}
+
+function syncImportSearchRowStates(container: HTMLElement): void {
+  const canDownload = Boolean(state.downloader?.available);
+  container.querySelectorAll<HTMLElement>('.dl-hit[data-url]').forEach((row) => {
+    const url = row.dataset.url ?? '';
+    const idx = Number(row.dataset.idx ?? '0');
+    const slot = row.querySelector<HTMLElement>('.dl-hit-slot');
+    if (slot) slot.innerHTML = renderSearchRowActionHtml(url, idx, canDownload);
+  });
+}
+
 function updateImportProgressUi(container: HTMLElement | null = activeImportDialog): void {
   syncTopImportPill();
   if (!container) return;
 
-  const anyRunning = getRunningImportJobs().length > 0;
-  const closeBtn = container.querySelector<HTMLElement>('#imp-close');
-  if (closeBtn) {
-    closeBtn.textContent = anyRunning ? 'Скрыть в фон' : 'Закрыть';
+  const allJobs = [...importJobs.values()].reverse();
+  const runningCount = allJobs.filter((j) => j.running).length;
+  const doneCount = allJobs.length - runningCount;
+
+  const badgeEl = container.querySelector<HTMLElement>('#dl-jobs-badge');
+  if (badgeEl) {
+    badgeEl.hidden = allJobs.length === 0;
+    badgeEl.textContent = String(runningCount > 0 ? runningCount : allJobs.length);
+    badgeEl.classList.toggle('is-running', runningCount > 0);
   }
 
-  const jobsEl = container.querySelector<HTMLElement>('#imp-jobs');
-  const job = getSelectedImportJob();
-  if (jobsEl) {
-    const allJobs = [...importJobs.values()];
-    jobsEl.hidden = allJobs.length <= 1;
-    if (allJobs.length > 1) {
-      jobsEl.innerHTML = allJobs
-        .map((j) => {
-          const isSel = job?.id === j.id;
-          const cls = j.running ? 'running' : j.failed ? 'err' : 'done';
-          const count = isImportIndeterminate(j.progress)
-            ? '…'
-            : `${Math.min(j.progress.done, Math.max(1, j.progress.total))}/${Math.max(1, j.progress.total)}`;
-          return `<button type="button" class="imp-job-chip ${cls}${isSel ? ' active' : ''}" data-imp-job="${esc(j.id)}"><span class="imp-job-dot"></span><span>${esc(j.label)} · ${count}</span></button>`;
-        })
-        .join('');
+  const jobsListEl = container.querySelector<HTMLElement>('#dl-jobs-list');
+  const jobsHeadEl = container.querySelector<HTMLElement>('#dl-jobs-head');
+  if (jobsHeadEl) {
+    jobsHeadEl.hidden = allJobs.length === 0;
+    const summaryEl = jobsHeadEl.querySelector<HTMLElement>('#dl-jobs-summary');
+    if (summaryEl) {
+      const parts: string[] = [];
+      if (runningCount > 0) parts.push(`Активно: ${runningCount}`);
+      if (doneCount > 0) parts.push(`Завершено: ${doneCount}`);
+      summaryEl.textContent = parts.join(' · ');
+    }
+    const clearBtn = jobsHeadEl.querySelector<HTMLElement>('#dl-jobs-clear');
+    if (clearBtn) clearBtn.hidden = doneCount === 0;
+  }
+
+  if (jobsListEl) {
+    if (allJobs.length === 0) {
+      jobsListEl.innerHTML = `
+        <div class="dl-empty">
+          ${icon('cloud_download')}
+          <div class="ts-title-small">Пока пусто</div>
+          <div class="ts-body-small muted">Найди трек или вставь ссылку — прогресс появится здесь</div>
+        </div>`;
     } else {
-      jobsEl.innerHTML = '';
+      const prevStick = new Map<string, { scrollTop: number; atBottom: boolean }>();
+      jobsListEl.querySelectorAll<HTMLElement>('.dl-job-log[data-job-log]').forEach((el) => {
+        const id = el.dataset.jobLog;
+        if (id) {
+          prevStick.set(id, {
+            scrollTop: el.scrollTop,
+            atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 20,
+          });
+        }
+      });
+      jobsListEl.innerHTML = allJobs.map(renderImportJobCard).join('');
+      jobsListEl.querySelectorAll<HTMLElement>('.dl-job-log[data-job-log]').forEach((el) => {
+        const id = el.dataset.jobLog;
+        const prev = id ? prevStick.get(id) : undefined;
+        el.scrollTop = prev && !prev.atBottom ? prev.scrollTop : el.scrollHeight;
+      });
     }
   }
 
-  const wrap = container.querySelector<HTMLElement>('#imp-prog');
-  if (!wrap) return;
-  wrap.hidden = !job || (!job.running && job.logs.length === 0);
-  if (!job) return;
-
-  const stageEl = container.querySelector<HTMLElement>('#imp-prog-stage');
-  const labelEl = container.querySelector<HTMLElement>('#imp-prog-label');
-  const statsEl = container.querySelector<HTMLElement>('#imp-prog-stats');
-  const cancelBtn = container.querySelector<HTMLElement>('#imp-cancel');
-  const bar = container.querySelector<HTMLElement>('#imp-prog-bar');
-  const logEl = container.querySelector<HTMLElement>('#imp-log');
-
-  if (cancelBtn) cancelBtn.hidden = !job.running;
-
-  const { stage, title, done, total, downloaded, skipped, replaced, failed } = job.progress;
-  if (stageEl) {
-    const count = total > 1 ? ` · ${Math.min(done, total)} / ${total}` : '';
-    stageEl.textContent = `${stage || (job.running ? 'Загрузка' : 'Готово')}${count}`;
-  }
-  if (labelEl) {
-    labelEl.textContent = title || (job.running ? 'Обработка…' : '');
-  }
-  if (statsEl) {
-    const badges: string[] = [];
-    if (downloaded > 0) badges.push(`<span class="imp-stat ok">✓ ${downloaded}</span>`);
-    if (replaced > 0) badges.push(`<span class="imp-stat replace">↻ ${replaced}</span>`);
-    if (skipped > 0) badges.push(`<span class="imp-stat">⏭ ${skipped}</span>`);
-    if (failed > 0) badges.push(`<span class="imp-stat err">✕ ${failed}</span>`);
-    statsEl.innerHTML = badges.join('');
-  }
-  if (bar) {
-    const pct = calcImportFraction(job.progress) * 100;
-    bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
-  }
-  if (logEl) {
-    logEl.innerHTML = job.logs
-      .map((line) => `<div class="imp-log-line ${logLineClass(line)}">${esc(line)}</div>`)
-      .join('');
-    logEl.scrollTop = logEl.scrollHeight;
-  }
+  syncImportSearchRowStates(container);
 }
 
 async function runImportTask(opts: {
   source: string;
+  label?: string;
   targetDir: string | null;
   format: 'mp3' | 'opus' | 'm4a' | 'flac';
   cookiesBrowser: string | null;
   duplicateMode: DuplicateMode;
+  meta?: ImportTrackMeta;
 }): Promise<void> {
   const clean = opts.source.trim();
   if (!clean) return;
-  importLastQuery = clean;
 
-  // Trim older finished jobs so the job switcher stays compact.
+  // Trim older finished jobs so the list stays compact.
   const finishedIds = [...importJobs.values()].filter((j) => !j.running).map((j) => j.id);
-  while (finishedIds.length >= 4) {
+  while (finishedIds.length >= 6) {
     const drop = finishedIds.shift();
-    if (drop) importJobs.delete(drop);
+    if (drop) {
+      importJobs.delete(drop);
+      expandedLogJobIds.delete(drop);
+    }
   }
 
   const jobId = `imp-${++importJobSeq}`;
   const job: ImportJob = {
     id: jobId,
-    label: deriveJobLabel(clean),
+    label: opts.label?.trim() || deriveJobLabel(clean),
     query: clean,
     running: true,
     failed: false,
+    cancelled: false,
     progress: emptyImportProgress(jobId, clean),
     logs: [],
+    importedTracks: [],
+    playlistId: null,
+    error: null,
+    opts: {
+      targetDir: opts.targetDir,
+      format: opts.format,
+      cookiesBrowser: opts.cookiesBrowser,
+      duplicateMode: opts.duplicateMode,
+      meta: opts.meta,
+    },
   };
   importJobs.set(jobId, job);
-  selectedImportJobId = jobId;
   updateImportProgressUi();
 
   try {
@@ -3705,9 +3877,13 @@ async function runImportTask(opts: {
       format: opts.format,
       cookiesBrowser: opts.cookiesBrowser,
       duplicateMode: opts.duplicateMode,
+      meta: opts.meta,
     });
     job.running = false;
     job.progress.running = false;
+    job.importedTracks = res.importedTracks;
+    job.playlistId = res.playlistId;
+    if (job.progress.stage === 'Отменено') job.cancelled = true;
     updateImportProgressUi();
     if (res.replacedCount > 0) api.bumpCoverVersion();
     applySnapshot(res.snapshot);
@@ -3727,12 +3903,13 @@ async function runImportTask(opts: {
     } else {
       snackbar(`${job.label}: ${summary}`);
     }
-    if (res.playlistId && getRunningImportJobs().length === 0) {
+    if (res.playlistId && getRunningImportJobs().length === 0 && !activeImportDialog) {
       go({ kind: 'playlist', id: res.playlistId }, { push: true, resetScroll: true });
     }
   } catch (error) {
     job.running = false;
     job.failed = true;
+    job.error = String(error);
     job.progress.running = false;
     updateImportProgressUi();
     snackbar(`${job.label}: ${String(error)}`);
@@ -3970,9 +4147,13 @@ async function openImportFlow(): Promise<void> {
   if (activeImportDialog) return;
   const st = await api.downloaderStatus().catch(emptyDownloaderStatus);
   state.downloader = st;
-  let targetDir = state.settings.folders[0] ?? '';
 
-  const savedFormat = localStorage.getItem('phonon.import.format') || 'mp3';
+  const savedDir = localStorage.getItem('phonon.import.dir');
+  let targetDir =
+    savedDir !== null ? savedDir : (state.settings.folders[0] ?? '');
+
+  let format = (localStorage.getItem('phonon.import.format') || 'mp3') as 'mp3' | 'm4a' | 'opus' | 'flac';
+  if (!['mp3', 'm4a', 'opus', 'flac'].includes(format)) format = 'mp3';
   const savedDupMode = (localStorage.getItem('phonon.import.dupMode') || 'skip') as DuplicateMode;
   const savedCookie = localStorage.getItem('phonon.import.cookies');
   const defaultCookie =
@@ -3982,7 +4163,7 @@ async function openImportFlow(): Promise<void> {
   if (st.browsers.length > 0) {
     cookieOptions.push({
       value: 'auto',
-      label: `Авто — все найденные (${st.browsers.length})`,
+      label: `Авто (${st.browsers.length} брауз.)`,
     });
   }
   cookieOptions.push({ value: '', label: 'Без cookies' });
@@ -3994,8 +4175,30 @@ async function openImportFlow(): Promise<void> {
     cookieOptions.push({ value: defaultCookie, label: `Файл: ${name}` });
   }
 
+  // Open straight on Downloads when a job is already running so clicking the topbar pill shows progress.
+  if (getRunningImportJobs().length > 0) {
+    importActiveTab = 'jobs';
+  } else if (importActiveTab === 'jobs' && importJobs.size === 0) {
+    importActiveTab = 'search';
+  }
+
+  const dupLabels: Record<DuplicateMode, string> = {
+    skip: 'Пропускать дубли',
+    mismatch: 'Обновлять расхождения',
+    replace: 'Заменять все',
+    keep: 'Сохранять копию',
+  };
+
+  const folderName = () => (targetDir ? targetDir.split('/').pop() || targetDir : 'Music/Phonon');
+  const cookieLabel = (val: string) => {
+    if (!val) return 'без cookies';
+    if (val === 'auto') return 'авто';
+    if (val.startsWith('file:')) return 'файл';
+    return st.browsers.find((b) => b.id === val)?.label || val;
+  };
+
   const body = `
-    <div class="tag-form imp-form">
+    <div class="dl-shell">
       ${
         st.allReady
           ? ''
@@ -4003,128 +4206,481 @@ async function openImportFlow(): Promise<void> {
               <div class="imp-warn-text">
                 ${
                   !st.available
-                    ? `Не найден ${[!st.ytDlp && 'yt-dlp', !st.ffmpeg && 'ffmpeg', !st.jsRuntime && 'Deno JS'].filter(Boolean).join(', ')}.`
-                    : 'Не найден Deno JS (нужен для стабильной загрузки с YouTube).'
+                    ? `Нужны утилиты: ${[!st.ytDlp && 'yt-dlp', !st.ffmpeg && 'FFmpeg', !st.jsRuntime && 'Deno JS'].filter(Boolean).join(', ')}.`
+                    : 'Не найден Deno JS — нужен для стабильной загрузки с YouTube.'
                 }
               </div>
-              <md-filled-tonal-button type="button" id="imp-install-deps">Установить автоматически</md-filled-tonal-button>
+              <md-filled-tonal-button type="button" id="imp-install-deps">Установить</md-filled-tonal-button>
             </div>`
       }
-      <div class="ts-body-small muted">YouTube / LM (Мне нравится), Яндекс Музыка (треки, альбомы, плейлисты /lk), Spotify, SoundCloud или поиск.</div>
-      <label class="tag-field">
-        <span>Ссылка или запрос</span>
-        <input id="imp-input" value="${esc(importLastQuery)}" placeholder="LM, https://music.yandex.ru/playlists/..., Spotify или Кишлак - Кошка" />
-      </label>
 
-      <div class="tag-row-3">
-        <label class="tag-field">
-          <span>Формат</span>
-          <select id="imp-fmt" class="imp-select">
-            <option value="mp3"${savedFormat === 'mp3' ? ' selected' : ''}>MP3 (лучшее + обложка)</option>
-            <option value="m4a"${savedFormat === 'm4a' ? ' selected' : ''}>M4A / AAC</option>
-            <option value="opus"${savedFormat === 'opus' ? ' selected' : ''}>OPUS</option>
-            <option value="flac"${savedFormat === 'flac' ? ' selected' : ''}>FLAC</option>
-          </select>
-        </label>
-        <div class="tag-field">
-          <span>Cookies (${st.browsers.length} брауз.)</span>
-          <div class="imp-cookie-row">
-            <select id="imp-cookies" class="imp-select">
-              ${cookieOptions
+      <div class="segmented dl-tabs" role="tablist" aria-label="Режим загрузки">
+        <button type="button" role="tab" data-dl-tab="search" class="${importActiveTab === 'search' ? 'active' : ''}">
+          ${icon('search')}<span>Поиск</span>
+        </button>
+        <button type="button" role="tab" data-dl-tab="link" class="${importActiveTab === 'link' ? 'active' : ''}">
+          ${icon('link')}<span>По ссылке</span>
+        </button>
+        <button type="button" role="tab" data-dl-tab="jobs" class="${importActiveTab === 'jobs' ? 'active' : ''}">
+          ${icon('downloading')}<span>Загрузки</span>
+          <span class="dl-tab-badge" id="dl-jobs-badge" hidden>0</span>
+        </button>
+      </div>
+
+      <div class="dl-pane" data-dl-pane="search"${importActiveTab === 'search' ? '' : ' hidden'}>
+        <div class="dl-input-row">
+          <div class="dl-input-wrap">
+            ${icon('search')}
+            <input id="dl-search-input" type="text" value="${esc(importSearchQuery)}" placeholder="Исполнитель или название трека…" spellcheck="false" autocomplete="off" />
+            <button type="button" class="dl-clear-btn" id="dl-search-clear" title="Очистить"${importSearchQuery ? '' : ' hidden'}>${icon('close')}</button>
+          </div>
+          <md-filled-button type="button" id="dl-search-go" ${st.ytDlp ? '' : 'disabled'}>Найти</md-filled-button>
+        </div>
+        <div class="dl-detect" id="dl-search-detect" hidden></div>
+        <div class="dl-results" id="dl-results"></div>
+      </div>
+
+      <div class="dl-pane" data-dl-pane="link"${importActiveTab === 'link' ? '' : ' hidden'}>
+        <div class="dl-input-row">
+          <div class="dl-input-wrap">
+            ${icon('link')}
+            <input id="dl-link-input" type="text" value="${esc(importLinkInput)}" placeholder="Вставь ссылку YouTube, Яндекс Музыки, Spotify или SoundCloud" spellcheck="false" autocomplete="off" />
+            <button type="button" class="dl-icon-inline" id="dl-link-paste" title="Вставить из буфера">${icon('content_paste')}</button>
+            <button type="button" class="dl-clear-btn" id="dl-link-clear" title="Очистить"${importLinkInput ? '' : ' hidden'}>${icon('close')}</button>
+          </div>
+          <md-filled-button type="button" id="dl-link-go" ${st.available ? '' : 'disabled'}>Скачать</md-filled-button>
+        </div>
+        <div class="dl-detect" id="dl-link-detect" hidden></div>
+        <div class="dl-shortcuts">
+          <button type="button" class="dl-shortcut" id="dl-shortcut-lm">
+            <span class="dl-shortcut-ico">${icon('favorite')}</span>
+            <span class="dl-shortcut-text">
+              <strong>Мне нравится · YouTube Music</strong>
+              <span class="ts-body-small muted">Импортировать лайки по cookies браузера</span>
+            </span>
+            ${icon('chevron_right')}
+          </button>
+          <div class="dl-sources">
+            <span class="ts-body-small muted">Поддерживается:</span>
+            <span class="dl-source-pill">YouTube</span>
+            <span class="dl-source-pill">YouTube Music</span>
+            <span class="dl-source-pill">Яндекс Музыка</span>
+            <span class="dl-source-pill">Spotify</span>
+            <span class="dl-source-pill">SoundCloud</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="dl-pane" data-dl-pane="jobs"${importActiveTab === 'jobs' ? '' : ' hidden'}>
+        <div class="dl-jobs-head" id="dl-jobs-head" hidden>
+          <span class="ts-body-small muted" id="dl-jobs-summary"></span>
+          <button type="button" class="dl-mini-btn" id="dl-jobs-clear">${icon('clear_all')}<span>Очистить завершённые</span></button>
+        </div>
+        <div class="dl-jobs-list" id="dl-jobs-list"></div>
+      </div>
+
+      <div class="dl-opts" id="dl-opts"${importActiveTab === 'jobs' ? ' hidden' : ''}>
+        <button type="button" class="dl-opts-toggle" id="dl-opts-toggle" aria-expanded="${importOptsExpanded ? 'true' : 'false'}">
+          <span class="dl-opts-summary" id="dl-opts-summary"></span>
+          <span class="dl-opts-label">Параметры ${icon(importOptsExpanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down')}</span>
+        </button>
+        <div class="dl-opts-drawer" id="dl-opts-drawer"${importOptsExpanded ? '' : ' hidden'}>
+          <div class="dl-opt-block">
+            <div class="dl-opt-title">Формат аудио</div>
+            <div class="segmented dl-fmt-seg" role="radiogroup" aria-label="Формат аудио">
+              ${(['mp3', 'm4a', 'opus', 'flac'] as const)
                 .map(
-                  (opt) =>
-                    `<option value="${esc(opt.value)}"${opt.value === defaultCookie ? ' selected' : ''}>${esc(opt.label)}</option>`,
+                  (fmtId) =>
+                    `<button type="button" data-dl-fmt="${fmtId}" class="${format === fmtId ? 'active' : ''}">${fmtId.toUpperCase()}</button>`,
                 )
                 .join('')}
-            </select>
-            <button type="button" class="imp-cookie-file-btn" id="imp-cookie-file" title="Выбрать файл cookies.txt">${icon('description')}</button>
+            </div>
+          </div>
+          <div class="dl-opt-grid">
+            <div class="dl-opt-block">
+              <div class="dl-opt-title">Папка сохранения</div>
+              <button type="button" class="imp-dir-btn dl-dir-btn" id="dl-dir" title="${esc(targetDir || '~/Music/Phonon')}">
+                ${icon('folder_open')}
+                <span class="truncate" id="dl-dir-label">${esc(folderName())}</span>
+              </button>
+            </div>
+            <div class="dl-opt-block">
+              <div class="dl-opt-title">Дубликаты в библиотеке</div>
+              <select id="dl-dup" class="imp-select">
+                <option value="skip"${savedDupMode === 'skip' ? ' selected' : ''}>Пропускать (добавить в плейлист)</option>
+                <option value="mismatch"${savedDupMode === 'mismatch' ? ' selected' : ''}>Обновлять при расхождении</option>
+                <option value="replace"${savedDupMode === 'replace' ? ' selected' : ''}>Заменять все файлы</option>
+                <option value="keep"${savedDupMode === 'keep' ? ' selected' : ''}>Сохранять копию</option>
+              </select>
+            </div>
+          </div>
+          <div class="dl-opt-block">
+            <div class="dl-opt-title">Cookies <span class="muted">(${st.browsers.length} брауз. — для закрытых плейлистов и «Мне нравится»)</span></div>
+            <div class="imp-cookie-row">
+              <select id="dl-cookies" class="imp-select">
+                ${cookieOptions
+                  .map(
+                    (opt) =>
+                      `<option value="${esc(opt.value)}"${opt.value === defaultCookie ? ' selected' : ''}>${esc(opt.label)}</option>`,
+                  )
+                  .join('')}
+              </select>
+              <button type="button" class="imp-cookie-file-btn" id="dl-cookie-file" title="Выбрать файл cookies.txt">${icon('description')}</button>
+            </div>
           </div>
         </div>
-        <label class="tag-field">
-          <span>Папка</span>
-          <button type="button" class="imp-dir-btn truncate" id="imp-dir" title="${esc(targetDir || '~/Music/Phonon')}">
-            ${esc(targetDir ? targetDir.split('/').pop() || targetDir : 'Music/Phonon')}
-          </button>
-        </label>
       </div>
-
-      <label class="tag-field">
-        <span>Если трек уже есть в библиотеке</span>
-        <select id="imp-dup" class="imp-select">
-          <option value="skip"${savedDupMode === 'skip' ? ' selected' : ''}>Пропускать дубликаты (скип, в плейлист добавится)</option>
-          <option value="mismatch"${savedDupMode === 'mismatch' ? ' selected' : ''}>Перекачать только при несовпадении (теги / длит. / обложка)</option>
-          <option value="replace"${savedDupMode === 'replace' ? ' selected' : ''}>Заменять все найденные файлы и обложки</option>
-          <option value="keep"${savedDupMode === 'keep' ? ' selected' : ''}>Скачивать копию (оставить оба)</option>
-        </select>
-      </label>
-
-      <div class="imp-actions">
-        <md-outlined-button type="button" id="imp-search" ${st.ytDlp ? '' : 'disabled'}>
-          <md-icon slot="icon">search</md-icon>
-          Найти на YouTube
-        </md-outlined-button>
-        <md-filled-button type="button" id="imp-go" ${st.available ? '' : 'disabled'}>
-          <md-icon slot="icon">download</md-icon>
-          Скачать / Импорт
-        </md-filled-button>
-      </div>
-
-      <div class="imp-jobs" id="imp-jobs" hidden></div>
-
-      <div class="imp-prog" id="imp-prog" hidden>
-        <div class="imp-prog-head">
-          <div class="imp-prog-title">
-            <span class="ts-label-medium" id="imp-prog-stage">Загрузка…</span>
-            <span class="ts-body-small muted truncate" id="imp-prog-label"></span>
-          </div>
-          <div class="imp-stats" id="imp-prog-stats"></div>
-          <md-text-button type="button" id="imp-cancel">Отмена</md-text-button>
-        </div>
-        <div class="scanbar"><i id="imp-prog-bar" style="width:6%"></i></div>
-        <div class="imp-log" id="imp-log"></div>
-      </div>
-
-      <div class="lrclib-list" id="imp-results"></div>
     </div>`;
 
   const node = document.createElement('md-dialog') as unknown as HTMLElement & {
     show: () => Promise<void>;
     close: (value?: string) => Promise<void>;
   };
-  node.classList.add('dialog-wide');
+  node.classList.add('dialog-wide', 'dialog-downloader');
   node.innerHTML = `
-    <div slot="headline" class="ts-headline-small">Импорт музыки</div>
-    <div slot="content" class="dialog-body">${body}</div>
-    <div slot="actions">
-      <md-text-button data-dlg="close" id="imp-close">${getRunningImportJobs().length > 0 ? 'Скрыть в фон' : 'Закрыть'}</md-text-button>
-    </div>`;
+    <div slot="headline" class="dl-head">
+      <div class="dl-head-title">
+        ${icon('cloud_download')}
+        <span class="ts-headline-small">Скачать музыку</span>
+      </div>
+      <button type="button" class="icon-button" id="dl-close" title="Закрыть (загрузки продолжатся в фоне)">${icon('close')}</button>
+    </div>
+    <div slot="content" class="dialog-body dl-body">${body}</div>`;
   document.body.appendChild(node);
   activeImportDialog = node;
 
-  const inputEl = node.querySelector<HTMLInputElement>('#imp-input')!;
-  const fmtEl = node.querySelector<HTMLSelectElement>('#imp-fmt')!;
-  const cookiesEl = node.querySelector<HTMLSelectElement>('#imp-cookies')!;
-  const cookieFileBtn = node.querySelector<HTMLButtonElement>('#imp-cookie-file')!;
-  const dupEl = node.querySelector<HTMLSelectElement>('#imp-dup')!;
-  const dirBtn = node.querySelector<HTMLButtonElement>('#imp-dir')!;
+  const searchInput = node.querySelector<HTMLInputElement>('#dl-search-input')!;
+  const searchClear = node.querySelector<HTMLButtonElement>('#dl-search-clear')!;
+  const searchGoBtn = node.querySelector<HTMLButtonElement>('#dl-search-go')!;
+  const searchDetectEl = node.querySelector<HTMLElement>('#dl-search-detect')!;
+  const resultsEl = node.querySelector<HTMLElement>('#dl-results')!;
+
+  const linkInput = node.querySelector<HTMLInputElement>('#dl-link-input')!;
+  const linkPasteBtn = node.querySelector<HTMLButtonElement>('#dl-link-paste')!;
+  const linkClear = node.querySelector<HTMLButtonElement>('#dl-link-clear')!;
+  const linkGoBtn = node.querySelector<HTMLButtonElement>('#dl-link-go')!;
+  const linkDetectEl = node.querySelector<HTMLElement>('#dl-link-detect')!;
+
+  const optsWrap = node.querySelector<HTMLElement>('#dl-opts')!;
+  const optsToggle = node.querySelector<HTMLButtonElement>('#dl-opts-toggle')!;
+  const optsSummary = node.querySelector<HTMLElement>('#dl-opts-summary')!;
+  const optsDrawer = node.querySelector<HTMLElement>('#dl-opts-drawer')!;
+  const dupEl = node.querySelector<HTMLSelectElement>('#dl-dup')!;
+  const cookiesEl = node.querySelector<HTMLSelectElement>('#dl-cookies')!;
+  const cookieFileBtn = node.querySelector<HTMLButtonElement>('#dl-cookie-file')!;
+  const dirBtn = node.querySelector<HTMLButtonElement>('#dl-dir')!;
+  const dirLabel = node.querySelector<HTMLElement>('#dl-dir-label')!;
   const installDepsBtn = node.querySelector<HTMLButtonElement>('#imp-install-deps');
-  const searchBtn = node.querySelector<HTMLButtonElement>('#imp-search')!;
+
+  const closeDialog = () => void node.close('close');
+  node.querySelector('#dl-close')?.addEventListener('click', closeDialog);
+  node.addEventListener('closed', () => {
+    if (activeImportDialog === node) activeImportDialog = null;
+    node.remove();
+  });
 
   installDepsBtn?.addEventListener('click', () => {
     void node.close('setup').then(() => {
       void openDepsSetupFlow({ onComplete: () => void openImportFlow() });
     });
   });
-  const goBtn = node.querySelector<HTMLButtonElement>('#imp-go')!;
-  const cancelBtn = node.querySelector<HTMLButtonElement>('#imp-cancel')!;
-  const resultsEl = node.querySelector<HTMLElement>('#imp-results')!;
 
-  inputEl.addEventListener('input', () => {
-    importLastQuery = inputEl.value;
+  const renderOptsSummary = () => {
+    const dup = dupEl.value as DuplicateMode;
+    optsSummary.innerHTML = [
+      `<span class="dl-opt-chip">${esc(format.toUpperCase())}</span>`,
+      `<span class="dl-opt-chip">${icon('folder')}${esc(folderName())}</span>`,
+      `<span class="dl-opt-chip">${esc(dupLabels[dup] ?? dup)}</span>`,
+      `<span class="dl-opt-chip">Cookies: ${esc(cookieLabel(cookiesEl.value))}</span>`,
+    ].join('');
+  };
+
+  const switchTab = (tab: ImportTab, focus = true) => {
+    importActiveTab = tab;
+    node.querySelectorAll<HTMLElement>('[data-dl-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.dlTab === tab);
+    });
+    node.querySelectorAll<HTMLElement>('[data-dl-pane]').forEach((pane) => {
+      pane.hidden = pane.dataset.dlPane !== tab;
+    });
+    optsWrap.hidden = tab === 'jobs';
+    if (focus) {
+      requestAnimationFrame(() => {
+        if (tab === 'search') searchInput.focus();
+        else if (tab === 'link') linkInput.focus();
+      });
+    }
+  };
+
+  node.querySelectorAll<HTMLElement>('[data-dl-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.dlTab as ImportTab;
+      if (next) switchTab(next);
+    });
   });
-  fmtEl.addEventListener('change', () => localStorage.setItem('phonon.import.format', fmtEl.value));
-  cookiesEl.addEventListener('change', () => localStorage.setItem('phonon.import.cookies', cookiesEl.value));
-  dupEl.addEventListener('change', () => localStorage.setItem('phonon.import.dupMode', dupEl.value));
+
+  const currentOpts = () => ({
+    targetDir: targetDir || null,
+    format,
+    cookiesBrowser: cookiesEl.value || null,
+    duplicateMode: dupEl.value as DuplicateMode,
+  });
+
+  const startDownload = (
+    source: string,
+    label?: string,
+    jumpToJobs = false,
+    meta?: ImportTrackMeta,
+  ) => {
+    const clean = source.trim();
+    if (!clean || !st.available) return;
+    if (jumpToJobs) switchTab('jobs', false);
+    void runImportTask({ source: clean, label, meta, ...currentOpts() });
+  };
+
+  const renderSearchDetect = () => {
+    const det = detectSource(searchInput.value);
+    searchClear.hidden = !searchInput.value;
+    if (det && (det.kind === 'url' || det.kind === 'lm')) {
+      searchDetectEl.hidden = false;
+      searchDetectEl.innerHTML = `
+        <span class="dl-detect-pill">${icon('link')}<span>${esc(det.label)}</span></span>
+        <span class="ts-body-small muted">${esc(det.hint)}</span>
+        <button type="button" class="dl-mini-btn primary" id="dl-search-as-link" ${st.available ? '' : 'disabled'}>${icon('download')}<span>Скачать по ссылке</span></button>`;
+      searchDetectEl.querySelector('#dl-search-as-link')?.addEventListener('click', () => {
+        importLinkInput = searchInput.value.trim();
+        linkInput.value = importLinkInput;
+        renderLinkDetect();
+        startDownload(importLinkInput, undefined, true);
+      });
+    } else {
+      searchDetectEl.hidden = true;
+      searchDetectEl.innerHTML = '';
+    }
+  };
+
+  const renderLinkDetect = () => {
+    const det = detectSource(linkInput.value);
+    linkClear.hidden = !linkInput.value;
+    if (!det) {
+      linkDetectEl.hidden = true;
+      linkDetectEl.innerHTML = '';
+      return;
+    }
+    if (det.kind === 'text') {
+      linkDetectEl.hidden = false;
+      linkDetectEl.innerHTML = `
+        <span class="dl-detect-pill warn">${icon('info')}<span>${esc(det.hint)}</span></span>
+        <button type="button" class="dl-mini-btn primary" id="dl-link-as-search">${icon('search')}<span>Искать на YouTube</span></button>`;
+      linkDetectEl.querySelector('#dl-link-as-search')?.addEventListener('click', () => {
+        importSearchQuery = linkInput.value.trim();
+        searchInput.value = importSearchQuery;
+        renderSearchDetect();
+        switchTab('search', false);
+        void runSearch();
+      });
+      return;
+    }
+    const cookieWarn = det.needsCookies && !cookiesEl.value;
+    linkDetectEl.hidden = false;
+    linkDetectEl.innerHTML = `
+      <span class="dl-detect-pill ok">${icon('check_circle')}<span>${esc(det.label)}</span></span>
+      <span class="ts-body-small ${cookieWarn ? 'dl-warn-txt' : 'muted'}">${esc(cookieWarn ? 'Выбери cookies в Параметрах ниже' : det.hint)}</span>`;
+  };
+
+  const renderResults = () => {
+    if (importSearchLoading) {
+      resultsEl.innerHTML = Array.from({ length: 4 })
+        .map(
+          () => `
+          <div class="dl-hit dl-hit-skel">
+            <div class="skeleton dl-thumb"></div>
+            <div class="dl-hit-main">
+              <div class="skeleton dl-skel-line"></div>
+              <div class="skeleton dl-skel-line short"></div>
+            </div>
+            <div class="skeleton dl-skel-btn"></div>
+          </div>`,
+        )
+        .join('');
+      return;
+    }
+    if (importSearchError) {
+      resultsEl.innerHTML = `
+        <div class="dl-empty">
+          ${icon('error')}
+          <div class="ts-title-small">Ошибка поиска</div>
+          <div class="ts-body-small muted">${esc(importSearchError)}</div>
+          <button type="button" class="dl-mini-btn primary" id="dl-search-retry">${icon('refresh')}<span>Повторить</span></button>
+        </div>`;
+      resultsEl.querySelector('#dl-search-retry')?.addEventListener('click', () => void runSearch());
+      return;
+    }
+    if (!importSearchSearched) {
+      resultsEl.innerHTML = `
+        <div class="dl-empty">
+          ${icon('music_note')}
+          <div class="ts-title-small">Найди трек на YouTube</div>
+          <div class="ts-body-small muted">Напиши исполнителя и название — или вставь ссылку</div>
+        </div>`;
+      return;
+    }
+    if (importSearchResults.length === 0) {
+      resultsEl.innerHTML = `
+        <div class="dl-empty">
+          ${icon('search')}
+          <div class="ts-title-small">Ничего не нашлось</div>
+          <div class="ts-body-small muted">Попробуй уточнить запрос или вставь прямую ссылку</div>
+        </div>`;
+      return;
+    }
+
+    const canDownload = Boolean(st.available);
+    resultsEl.innerHTML = importSearchResults
+      .map(
+        (item, idx) => `
+        <div class="dl-hit" data-url="${esc(item.url)}" data-idx="${idx}">
+          <div class="dl-thumb">${
+            item.thumbnail
+              ? `<img src="${esc(item.thumbnail)}" alt="" loading="lazy" decoding="async" />`
+              : icon('music_note')
+          }</div>
+          <div class="dl-hit-main">
+            <div class="dl-hit-title truncate" title="${esc(item.title)}">${esc(item.title)}</div>
+            <div class="dl-hit-sub truncate">${esc(item.artist)} · <span>${fmt(item.durationSecs * 1000)}</span></div>
+          </div>
+          <div class="dl-hit-slot">${renderSearchRowActionHtml(item.url, idx, canDownload)}</div>
+        </div>`,
+      )
+      .join('');
+  };
+
+  const runSearch = async () => {
+    const q = searchInput.value.trim();
+    if (!q || !st.ytDlp) return;
+    const det = detectSource(q);
+    if (det && (det.kind === 'url' || det.kind === 'lm')) {
+      importLinkInput = q;
+      linkInput.value = q;
+      renderLinkDetect();
+      startDownload(q, undefined, true);
+      return;
+    }
+    importSearchQuery = q;
+    importSearchLoading = true;
+    importSearchError = null;
+    importSearchSearched = true;
+    const seq = ++importSearchSeq;
+    renderResults();
+    try {
+      const items = await api.searchRemote(q);
+      if (seq !== importSearchSeq) return;
+      importSearchResults = items;
+    } catch (error) {
+      if (seq !== importSearchSeq) return;
+      importSearchResults = [];
+      importSearchError = String(error);
+    } finally {
+      if (seq === importSearchSeq) {
+        importSearchLoading = false;
+        if (activeImportDialog === node) renderResults();
+      }
+    }
+  };
+
+  resultsEl.addEventListener('click', (event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('[data-dl-jump-jobs]')) {
+      switchTab('jobs');
+      return;
+    }
+    const playBtn = target.closest<HTMLElement>('[data-dl-play-job]');
+    if (playBtn?.dataset.dlPlayJob) {
+      const job = importJobs.get(playBtn.dataset.dlPlayJob);
+      if (job?.importedTracks.length) player.setQueue(job.importedTracks, 0, true);
+      return;
+    }
+    const dlBtn = target.closest<HTMLElement>('[data-dl-idx]');
+    if (dlBtn) {
+      const item = importSearchResults[Number(dlBtn.dataset.dlIdx)];
+      if (item) {
+        startDownload(item.url, item.title, false, {
+          title: item.title,
+          artist: item.artist,
+          durationSecs: item.durationSecs,
+          thumbnail: item.thumbnail,
+        });
+      }
+    }
+  });
+
+  node.querySelector('#dl-jobs-list')?.addEventListener('click', (event) => {
+    const btn = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-job-act]');
+    if (!btn) return;
+    const act = btn.dataset.jobAct;
+    const jobId = btn.dataset.jobId ?? '';
+    const job = importJobs.get(jobId);
+    if (!job) return;
+    if (act === 'cancel') {
+      void api.cancelImport(job.id);
+    } else if (act === 'toggle-log') {
+      if (expandedLogJobIds.has(job.id)) expandedLogJobIds.delete(job.id);
+      else expandedLogJobIds.add(job.id);
+      updateImportProgressUi(node);
+    } else if (act === 'retry') {
+      void runImportTask({ source: job.query, label: job.label, meta: job.opts.meta, ...currentOpts() });
+    } else if (act === 'play' && job.importedTracks.length > 0) {
+      player.setQueue(job.importedTracks, 0, true);
+    } else if (act === 'open-playlist' && job.playlistId) {
+      closeDialog();
+      go({ kind: 'playlist', id: job.playlistId }, { push: true, resetScroll: true });
+    }
+  });
+
+  node.querySelector('#dl-jobs-clear')?.addEventListener('click', () => {
+    for (const [id, job] of importJobs.entries()) {
+      if (!job.running) {
+        importJobs.delete(id);
+        expandedLogJobIds.delete(id);
+      }
+    }
+    updateImportProgressUi(node);
+  });
+
+  optsToggle.addEventListener('click', () => {
+    importOptsExpanded = !importOptsExpanded;
+    optsDrawer.hidden = !importOptsExpanded;
+    optsToggle.setAttribute('aria-expanded', importOptsExpanded ? 'true' : 'false');
+    const lbl = optsToggle.querySelector<HTMLElement>('.dl-opts-label');
+    if (lbl) {
+      lbl.innerHTML = `Параметры ${icon(importOptsExpanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down')}`;
+    }
+  });
+
+  node.querySelectorAll<HTMLElement>('[data-dl-fmt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.dlFmt as 'mp3' | 'm4a' | 'opus' | 'flac' | undefined;
+      if (!next) return;
+      format = next;
+      localStorage.setItem('phonon.import.format', format);
+      node.querySelectorAll<HTMLElement>('[data-dl-fmt]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.dlFmt === format);
+      });
+      renderOptsSummary();
+    });
+  });
+
+  dupEl.addEventListener('change', () => {
+    localStorage.setItem('phonon.import.dupMode', dupEl.value);
+    renderOptsSummary();
+  });
+
+  cookiesEl.addEventListener('change', () => {
+    localStorage.setItem('phonon.import.cookies', cookiesEl.value);
+    renderOptsSummary();
+    renderLinkDetect();
+  });
 
   cookieFileBtn.addEventListener('click', async () => {
     const picked = await api.pickCookies();
@@ -4140,90 +4696,103 @@ async function openImportFlow(): Promise<void> {
     }
     cookiesEl.value = val;
     localStorage.setItem('phonon.import.cookies', val);
-  });
-
-  node.querySelector('[data-dlg="close"]')?.addEventListener('click', () => void node.close('close'));
-  node.addEventListener('closed', () => {
-    if (activeImportDialog === node) activeImportDialog = null;
-    node.remove();
+    renderOptsSummary();
+    renderLinkDetect();
   });
 
   dirBtn.addEventListener('click', async () => {
     const picked = await api.pickFolder();
     if (!picked) return;
     targetDir = picked;
-    dirBtn.textContent = picked.split('/').pop() || picked;
+    localStorage.setItem('phonon.import.dir', picked);
+    dirLabel.textContent = folderName();
     dirBtn.title = picked;
+    renderOptsSummary();
   });
 
-  const startDownload = (source: string) =>
-    runImportTask({
-      source,
-      targetDir: targetDir || null,
-      format: fmtEl.value as 'mp3' | 'opus' | 'm4a' | 'flac',
-      cookiesBrowser: cookiesEl.value || null,
-      duplicateMode: dupEl.value as DuplicateMode,
-    });
-
-  goBtn.addEventListener('click', () => void startDownload(inputEl.value));
-  cancelBtn.addEventListener('click', () => {
-    const job = getSelectedImportJob();
-    if (job) void api.cancelImport(job.id);
+  searchInput.addEventListener('input', () => {
+    importSearchQuery = searchInput.value;
+    renderSearchDetect();
   });
-  node.querySelector<HTMLElement>('#imp-jobs')?.addEventListener('click', (event) => {
-    const chip = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-imp-job]');
-    if (!chip?.dataset.impJob) return;
-    selectedImportJobId = chip.dataset.impJob;
-    updateImportProgressUi(node);
+  searchClear.addEventListener('click', () => {
+    importSearchQuery = '';
+    searchInput.value = '';
+    importSearchResults = [];
+    importSearchError = null;
+    importSearchSearched = false;
+    renderSearchDetect();
+    renderResults();
+    searchInput.focus();
   });
-
-  const runSearch = async () => {
-    const q = inputEl.value.trim();
-    if (!q) return;
-    resultsEl.innerHTML = `<div class="ts-body-small muted">Ищу на YouTube…</div>`;
-    try {
-      const items = await api.searchRemote(q);
-      if (items.length === 0) {
-        resultsEl.innerHTML = `<div class="ts-body-small muted">Ничего не нашлось</div>`;
-        return;
-      }
-      resultsEl.innerHTML = items
-        .map(
-          (item, idx) => `
-        <div class="lrclib-item imp-hit">
-          ${item.thumbnail ? `<img class="imp-thumb" src="${esc(item.thumbnail)}" alt="" decoding="async" />` : ''}
-          <span class="lrclib-main">
-            <strong>${esc(item.title)}</strong>
-            <span class="ts-body-small muted">${esc(item.artist)} · ${fmt(item.durationSecs * 1000)}</span>
-          </span>
-          <md-filled-tonal-button type="button" data-dl-idx="${idx}">Скачать</md-filled-tonal-button>
-        </div>`,
-        )
-        .join('');
-      resultsEl.querySelectorAll<HTMLElement>('[data-dl-idx]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const picked = items[Number(btn.dataset.dlIdx)];
-          if (picked) void startDownload(picked.url);
-        });
-      });
-    } catch (error) {
-      resultsEl.innerHTML = `<div class="ts-body-small muted">${esc(String(error))}</div>`;
-    }
-  };
-
-  searchBtn.addEventListener('click', () => void runSearch());
-  inputEl.addEventListener('keydown', (event) => {
+  searchGoBtn.addEventListener('click', () => void runSearch());
+  searchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      const q = inputEl.value.trim();
-      if (/^(https?:\/\/|lm$|list=lm$)/i.test(q)) void startDownload(q);
-      else void runSearch();
+      void runSearch();
     }
   });
 
+  linkInput.addEventListener('input', () => {
+    importLinkInput = linkInput.value;
+    renderLinkDetect();
+  });
+  linkClear.addEventListener('click', () => {
+    importLinkInput = '';
+    linkInput.value = '';
+    renderLinkDetect();
+    linkInput.focus();
+  });
+  linkPasteBtn.addEventListener('click', async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (text) {
+        importLinkInput = text;
+        linkInput.value = text;
+        renderLinkDetect();
+      }
+    } catch {
+      // Clipboard may be unavailable; just focus the input.
+    }
+    linkInput.focus();
+  });
+  linkGoBtn.addEventListener('click', () => {
+    const q = linkInput.value.trim();
+    if (!q) return;
+    const det = detectSource(q);
+    if (det?.kind === 'text') {
+      importSearchQuery = q;
+      searchInput.value = q;
+      renderSearchDetect();
+      switchTab('search', false);
+      void runSearch();
+      return;
+    }
+    startDownload(q, undefined, true);
+  });
+  linkInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      linkGoBtn.click();
+    }
+  });
+
+  node.querySelector('#dl-shortcut-lm')?.addEventListener('click', () => {
+    importLinkInput = 'https://music.youtube.com/playlist?list=LM';
+    linkInput.value = importLinkInput;
+    renderLinkDetect();
+    linkInput.focus();
+  });
+
+  renderOptsSummary();
+  renderSearchDetect();
+  renderLinkDetect();
+  renderResults();
   updateImportProgressUi(node);
   void node.show();
-  requestAnimationFrame(() => inputEl.focus());
+  requestAnimationFrame(() => {
+    if (importActiveTab === 'search') searchInput.focus();
+    else if (importActiveTab === 'link') linkInput.focus();
+  });
 }
 
 async function boot(): Promise<void> {
@@ -4258,7 +4827,10 @@ async function boot(): Promise<void> {
     const job = importJobs.get(progress.jobId);
     if (!job) return;
     job.running = progress.running;
-    if (progress.stage === 'Ошибка' || progress.stage === 'Отменено') {
+    if (progress.stage === 'Отменено') {
+      job.cancelled = true;
+      job.failed = true;
+    } else if (progress.stage === 'Ошибка') {
       job.failed = true;
     }
     job.progress = progress;

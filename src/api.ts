@@ -135,6 +135,13 @@ export interface ImportProgress {
   logLine: string | null;
 }
 
+export interface ImportTrackMeta {
+  title: string;
+  artist: string;
+  durationSecs?: number;
+  thumbnail?: string | null;
+}
+
 export interface ImportArgs {
   jobId?: string;
   input: string;
@@ -142,6 +149,7 @@ export interface ImportArgs {
   format: 'mp3' | 'opus' | 'm4a' | 'flac';
   cookiesBrowser: string | null;
   duplicateMode: DuplicateMode;
+  meta?: ImportTrackMeta;
 }
 
 export interface ImportResult {

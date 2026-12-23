@@ -125,6 +125,17 @@ pub struct ImportProgress {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ImportTrackMeta {
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub duration_secs: Option<u64>,
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportArgs {
     #[serde(default)]
     pub job_id: Option<String>,
@@ -134,6 +145,8 @@ pub struct ImportArgs {
     pub cookies_browser: Option<String>,
     #[serde(default = "default_dup_mode")]
     pub duplicate_mode: String,
+    #[serde(default)]
+    pub meta: Option<ImportTrackMeta>,
 }
 
 fn default_dup_mode() -> String {
@@ -226,6 +239,42 @@ pub fn find_bin(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Prefers a system (Homebrew/pip) `yt-dlp` script over the app-bundled
+/// PyInstaller binary on Unix: the standalone macOS one-file binary unpacks on
+/// every spawn (~14s cold/warm) whereas the Homebrew script starts in ~0.3s.
+pub fn find_yt_dlp() -> Option<PathBuf> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let file = exe_name("yt-dlp");
+        let mut sys_candidates = vec![
+            PathBuf::from("/opt/homebrew/bin").join(&file),
+            PathBuf::from("/usr/local/bin").join(&file),
+            PathBuf::from("/usr/bin").join(&file),
+        ];
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            sys_candidates.push(home.join(".local/bin").join(&file));
+        }
+        for path in sys_candidates {
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        if let Some(path_env) = std::env::var_os("PATH") {
+            let app_dir = app_bin_dir();
+            for dir in std::env::split_paths(&path_env) {
+                if app_dir.is_some_and(|a| a.as_path() == dir.as_path()) {
+                    continue;
+                }
+                let p = dir.join(&file);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    find_bin("yt-dlp")
 }
 
 pub fn find_js_runtime() -> Option<(&'static str, PathBuf)> {
@@ -462,7 +511,7 @@ pub fn detect_cookie_browsers() -> Vec<BrowserCookieSource> {
 }
 
 pub fn status() -> DownloaderStatus {
-    let yt_dlp = find_bin("yt-dlp").is_some();
+    let yt_dlp = find_yt_dlp().is_some();
     let ffmpeg = find_bin("ffmpeg").is_some();
     let js = find_js_runtime();
     let js_runtime = js.is_some();
@@ -485,7 +534,7 @@ pub fn status() -> DownloaderStatus {
 }
 
 pub fn search_remote(query: &str) -> Result<Vec<RemoteSearchItem>, String> {
-    let yt_dlp = find_bin("yt-dlp").ok_or_else(|| "yt-dlp не найден в системе".to_string())?;
+    let yt_dlp = find_yt_dlp().ok_or_else(|| "yt-dlp не найден в системе".to_string())?;
     let q = query.trim();
     if q.is_empty() {
         return Ok(Vec::new());
@@ -505,7 +554,7 @@ pub fn search_remote(query: &str) -> Result<Vec<RemoteSearchItem>, String> {
         "--no-warnings",
         "--ignore-errors",
     ]);
-    apply_js_runtime_arg(&mut cmd);
+    // Flat playlist search does not solve JS player challenges; skip JS runtime probing.
     cmd.arg(&search_arg);
     let output = cmd
         .output()
@@ -729,7 +778,7 @@ fn export_netscape_cookies(spec: &str) -> Result<TempCookieFile, String> {
         return Err(format!("Файл cookies не найден: {path}"));
     }
 
-    let yt_dlp = find_bin("yt-dlp").ok_or_else(|| "yt-dlp не найден".to_string())?;
+    let yt_dlp = find_yt_dlp().ok_or_else(|| "yt-dlp не найден".to_string())?;
     static COOKIE_SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = COOKIE_SEQ.fetch_add(1, Ordering::Relaxed);
     let nonce = SystemTime::now()
@@ -1488,6 +1537,52 @@ fn parse_flat_yt_entry(entry: &serde_json::Value, fallback_album: &str) -> Optio
     })
 }
 
+pub fn collection_from_search_meta(url: &str, meta: &ImportTrackMeta) -> RemoteCollection {
+    let raw_title = meta.title.trim();
+    let mut artist = clean_yt_artist(&meta.artist);
+    let mut title = if raw_title.is_empty() {
+        "Без названия".to_string()
+    } else {
+        raw_title.to_string()
+    };
+    if artist.is_empty() || artist.eq_ignore_ascii_case("YouTube") {
+        for sep in [" — ", " – ", " - "] {
+            if let Some((a, t)) = title.split_once(sep)
+                && !a.trim().is_empty()
+                && !t.trim().is_empty()
+            {
+                artist = clean_yt_artist(a);
+                title = t.trim().to_string();
+                break;
+            }
+        }
+    }
+    if artist.is_empty() {
+        artist = "YouTube".to_string();
+    }
+    let duration_ms = meta
+        .duration_secs
+        .filter(|&d| d > 0)
+        .map(|d| d.saturating_mul(1000));
+    let _ = &meta.thumbnail;
+    RemoteCollection {
+        name: title.clone(),
+        make_playlist: false,
+        working_cookie: None,
+        items: vec![RemoteTrackItem {
+            title,
+            artist,
+            album: String::new(),
+            direct_url: Some(url.to_string()),
+            // yt-dlp already embeds the thumbnail; skipping cover_url avoids a redundant curl fetch.
+            cover_url: None,
+            duration_ms,
+            album_from_meta: false,
+            expect_square_cover: false,
+        }],
+    }
+}
+
 pub fn resolve_yt_dlp_collection(
     app: &AppHandle,
     job_id: &str,
@@ -1496,7 +1591,7 @@ pub fn resolve_yt_dlp_collection(
     cookie_attempts_list: &[(Option<String>, String)],
     stats: &ImportStats,
 ) -> Result<RemoteCollection, String> {
-    let yt_dlp = find_bin("yt-dlp").ok_or_else(|| "yt-dlp не найден".to_string())?;
+    let yt_dlp = find_yt_dlp().ok_or_else(|| "yt-dlp не найден".to_string())?;
     let mut errors = Vec::new();
 
     for (cookie_spec, label) in cookie_attempts_list {
@@ -1665,7 +1760,7 @@ pub fn run_yt_dlp(
     label_hint: Option<&str>,
     stats: &ImportStats,
 ) -> Result<Vec<PathBuf>, String> {
-    let yt_dlp = find_bin("yt-dlp").ok_or_else(|| "yt-dlp не найден".to_string())?;
+    let yt_dlp = find_yt_dlp().ok_or_else(|| "yt-dlp не найден".to_string())?;
     let ffmpeg_dir = find_bin("ffmpeg")
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .ok_or_else(|| "ffmpeg не найден".to_string())?;
@@ -1688,6 +1783,8 @@ pub fn run_yt_dlp(
         "--newline",
         "--ignore-errors",
         "--no-warnings",
+        "--concurrent-fragments",
+        "4",
         "--extract-audio",
         "--audio-format",
         fmt,
@@ -1697,7 +1794,6 @@ pub fn run_yt_dlp(
         "--convert-thumbnails",
         "jpg",
         "--embed-metadata",
-        "--add-metadata",
         if force_overwrite {
             "--force-overwrites"
         } else {
@@ -2582,7 +2678,7 @@ pub fn install_dependencies(app: &AppHandle, reinstall: bool) -> Result<Download
     fs::create_dir_all(&bin_dir)
         .map_err(|e| format!("Не удалось создать папку {}: {e}", bin_dir.display()))?;
 
-    let need_yt_dlp = reinstall || find_bin("yt-dlp").is_none();
+    let need_yt_dlp = reinstall || find_yt_dlp().is_none();
     let need_ffmpeg = reinstall || find_bin("ffmpeg").is_none() || find_bin("ffprobe").is_none();
     let need_deno = reinstall || find_js_runtime().is_none();
 

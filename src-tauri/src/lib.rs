@@ -777,9 +777,11 @@ fn import_media(
         Some(format!("Старт: {norm_input} (дубликаты: {dup_mode})")),
     );
 
-    let collection_res: Result<downloader::RemoteCollection, String> = if let Some((kind, id)) =
-        downloader::parse_spotify_url(&norm_input)
+    let collection_res: Result<downloader::RemoteCollection, String> = if is_url
+        && let Some(ref meta) = args.meta
     {
+        Ok(downloader::collection_from_search_meta(&norm_input, meta))
+    } else if let Some((kind, id)) = downloader::parse_spotify_url(&norm_input) {
         downloader::emit_progress(
             &app,
             &job_id,
@@ -797,10 +799,29 @@ fn import_media(
         downloader::fetch_yandex_collection(&app, &job_id, &norm_input, &attempts, &stats)
     } else {
         let public_attempts = [(None, "YouTube".to_string())];
-        let (source, col_attempts): (String, &[(Option<String>, String)]) = if is_url {
-            (norm_input.clone(), &attempts)
-        } else {
+        let is_private_yt = {
+            let lower = norm_input.to_ascii_lowercase();
+            lower.contains("list=lm")
+                || lower.contains("list=wl")
+                || lower.contains("list=ll")
+                || lower.contains("/library/")
+        };
+        let mut yt_attempts: Vec<(Option<String>, String)> = Vec::new();
+        if is_url && !is_private_yt {
+            // Try public YouTube/SoundCloud without cookies first to avoid slow DB locks & reload errors.
+            yt_attempts.push((None, "Без cookies".to_string()));
+            for item in &attempts {
+                if item.0.is_some() {
+                    yt_attempts.push(item.clone());
+                }
+            }
+        }
+        let (source, col_attempts): (String, &[(Option<String>, String)]) = if !is_url {
             (format!("ytsearch1:{norm_input} audio"), &public_attempts)
+        } else if !is_private_yt {
+            (norm_input.clone(), &yt_attempts)
+        } else {
+            (norm_input.clone(), &attempts)
         };
         downloader::resolve_yt_dlp_collection(&app, &job_id, &cancel, &source, col_attempts, &stats)
     };
@@ -993,10 +1014,15 @@ fn import_media(
             &stats,
         );
 
+        let fallback_cookie = active_cookie.or_else(|| {
+            is_youtube_src
+                .then(|| attempts.iter().find_map(|(c, _)| c.as_deref()))
+                .flatten()
+        });
         if dl_res.is_err()
             && is_youtube_src
             && primary_cookie.is_none()
-            && active_cookie.is_some()
+            && fallback_cookie.is_some()
             && !cancel.load(Ordering::Relaxed)
         {
             dl_res = downloader::run_yt_dlp(
@@ -1006,7 +1032,7 @@ fn import_media(
                 &target_dir,
                 primary_src,
                 &args.format,
-                active_cookie,
+                fallback_cookie,
                 true,
                 is_replacing,
                 index,

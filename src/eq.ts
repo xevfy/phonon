@@ -52,6 +52,8 @@ export class AudioGraph {
   private analyser: AnalyserNode | null = null;
   private masterGain: GainNode | null = null;
   private bins: Uint8Array<ArrayBuffer> | null = null;
+  private timeBuf: Uint8Array<ArrayBuffer> | null = null;
+  private shouldAutoResume: () => boolean = () => true;
   private failed = false;
 
   private eqEnabled = false;
@@ -83,6 +85,25 @@ export class AudioGraph {
     return this.ctx?.state === 'running';
   }
 
+  get currentTime(): number {
+    return this.ctx?.currentTime ?? -1;
+  }
+
+  setAutoResumeGuard(fn: () => boolean): void {
+    this.shouldAutoResume = fn;
+  }
+
+  /** True when the pre-master analyser outputs exact digital silence (all 128). */
+  isDigitalSilence(): boolean {
+    if (!this.analyser || !this.timeBuf) return false;
+    this.analyser.getByteTimeDomainData(this.timeBuf);
+    const buf = this.timeBuf;
+    for (let i = 0; i < buf.length; i += 1) {
+      if (buf[i] !== 128) return false;
+    }
+    return true;
+  }
+
   /** Called when the window regains focus or media playback restarts. */
   resume(): void {
     if (this.ctx) this.resumeContext(this.ctx);
@@ -99,6 +120,7 @@ export class AudioGraph {
     this.analyser = null;
     this.masterGain = null;
     this.bins = null;
+    this.timeBuf = null;
     this.decks = null;
     if (ctx) {
       try {
@@ -127,6 +149,7 @@ export class AudioGraph {
     this.analyser = null;
     this.masterGain = null;
     this.bins = null;
+    this.timeBuf = null;
     this.decks?.forEach((deck) => {
       deck.volume = this.volume;
     });
@@ -206,7 +229,9 @@ export class AudioGraph {
           this.disable();
           return;
         }
-        this.resumeContext(ctx);
+        // Do not poke resume() while paused: fighting another app (e.g. YouTube)
+        // for the macOS audio session can leave WKWebView permanently silent.
+        if (this.shouldAutoResume()) this.resumeContext(ctx);
       };
 
       this.ctx = ctx;
@@ -218,6 +243,7 @@ export class AudioGraph {
       this.analyser = analyser;
       this.masterGain = master;
       this.bins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      this.timeBuf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
       this.applyNormalize(0);
 
       this.resumeContext(ctx);

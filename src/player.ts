@@ -32,7 +32,13 @@ export class Player {
   private pendingSeekMs: number | null = null;
   private rebuilding = false;
   private graphHadSignal = false;
-  private graphSilentFrames = 0;
+  private lastCtxTime = -1;
+  private lastMediaTime = -1;
+  private lastResumeAttemptAt = 0;
+  private stallStartAt = 0;
+  private silenceStartAt = 0;
+  private silenceNudged = false;
+  private resumedAfterPause = false;
   private forceNative = false;
   private wantsPlay = false;
   private eqEnabled = false;
@@ -45,12 +51,19 @@ export class Player {
   crossfadeSecs = 2;
 
   constructor() {
+    this.graph.setAutoResumeGuard(() => this.wantsPlay || this.playing);
     this.bindDecks();
     this.bindMediaSession();
     // Re-arm a suspended/interrupted AudioContext from a real user gesture as
     // early as possible, before a media key or delayed play request arrives.
     window.addEventListener('pointerdown', () => this.resumeAudio(), { passive: true });
     window.addEventListener('keydown', () => this.resumeAudio(), { passive: true });
+    window.addEventListener('focus', () => {
+      if (this.wantsPlay || this.playing) this.resumeAudio();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && (this.wantsPlay || this.playing)) this.resumeAudio();
+    });
   }
 
   private bindDecks(): void {
@@ -196,6 +209,30 @@ export class Player {
     this.setQueue(tracks, index < 0 ? 0 : index, true);
   }
 
+  /** Queue a track immediately after the current one without interrupting playback. */
+  playNext(track: Track): 'started' | 'queued' | 'current' {
+    if (!this.current || this.queue.length === 0) {
+      this.setQueue([track], 0, true);
+      return 'started';
+    }
+    const existingIdx = this.queue.findIndex((item) => item.id === track.id);
+    if (existingIdx !== -1) {
+      const existingOrderPos = this.order.indexOf(existingIdx);
+      if (existingOrderPos === this.pos) {
+        return 'current';
+      }
+      if (existingOrderPos !== -1) {
+        const insertAt = existingOrderPos < this.pos ? this.pos : this.pos + 1;
+        this.moveInQueue(existingOrderPos, insertAt);
+        return 'queued';
+      }
+    }
+    const queueIdx = this.queue.push(track) - 1;
+    this.order.splice(this.pos + 1, 0, queueIdx);
+    this.emit('queue');
+    return 'queued';
+  }
+
   /** Reorder a track inside the live playback order without interrupting audio. */
   moveInQueue(fromOrderIndex: number, toOrderIndex: number): void {
     if (
@@ -231,14 +268,22 @@ export class Player {
   play(): void {
     if (!this.current) return;
     this.wantsPlay = true;
+    this.resumedAfterPause = true;
+    this.resetHealthWatch();
     window.clearTimeout(this.pauseTimer);
     this.pauseTimer = 0;
     this.ensureGraph();
     if (this.graph.active) {
       const otherIdx: 0 | 1 = this.activeDeck === 0 ? 1 : 0;
       this.graph.setDeckGain(otherIdx, 0, 0);
-      this.graph.setDeckGain(this.activeDeck, 0, 0);
-      this.graph.setDeckGain(this.activeDeck, 1, 0.09);
+      if (this.graph.running) {
+        // Avoid forcing gain down to 0 before ramping when resuming from a pause.
+        this.graph.setDeckGain(this.activeDeck, 1, 0.09);
+      } else {
+        // When the AudioContext is still resuming/interrupted, scheduling a ramp
+        // from 0 can strand deckGain at 0 in WebKit — jump straight to 1.
+        this.graph.setDeckGain(this.activeDeck, 1, 0);
+      }
     }
     this.startDeck(this.audio);
   }
@@ -276,9 +321,10 @@ export class Player {
 
   pause(): void {
     this.wantsPlay = false;
+    this.resetHealthWatch();
     window.clearTimeout(this.pauseTimer);
     this.pauseTimer = 0;
-    if (this.graph.active && !this.audio.paused) {
+    if (this.graph.active && this.graph.running && !this.audio.paused) {
       this.playing = false;
       this.syncMediaPlayback('paused');
       this.emit('state');
@@ -294,6 +340,7 @@ export class Player {
       return;
     }
     this.audio.pause();
+    if (this.graph.active) this.graph.setDeckGain(this.activeDeck, 1, 0);
   }
 
   next(automatic = false): void {
@@ -485,6 +532,14 @@ export class Player {
     this.emit('queue');
   }
 
+  private resetHealthWatch(): void {
+    this.lastCtxTime = -1;
+    this.lastMediaTime = -1;
+    this.stallStartAt = 0;
+    this.silenceStartAt = 0;
+    this.silenceNudged = false;
+  }
+
   private setNativeVolumes(): void {
     this.decks[0].volume = this.vol;
     this.decks[1].volume = this.vol;
@@ -497,7 +552,6 @@ export class Player {
     }
     if (this.graph.ensure(this.decks)) {
       this.graphHadSignal = true;
-      this.graphSilentFrames = 0;
       this.graph.setVolume(this.vol);
       this.graph.setEq(this.eqEnabled, this.eqGains);
       this.graph.setNormalize(this.normalize);
@@ -532,6 +586,9 @@ export class Player {
 
     window.clearTimeout(this.pauseTimer);
     this.pauseTimer = 0;
+    this.clockToken += 1;
+    if (this.frame) cancelAnimationFrame(this.frame);
+    this.frame = 0;
     this.cancelFade();
     const oldDecks = this.decks;
     oldDecks.forEach((deck) => {
@@ -542,8 +599,10 @@ export class Player {
 
     this.graph.dispose();
     this.graph = new AudioGraph();
+    this.graph.setAutoResumeGuard(() => this.wantsPlay || this.playing);
     this.graphHadSignal = false;
-    this.graphSilentFrames = 0;
+    this.resumedAfterPause = false;
+    this.resetHealthWatch();
     this.forceNative = nativeOnly;
     this.wantsPlay = wasPlaying;
     this.decks = [new Audio(), new Audio()];
@@ -578,7 +637,9 @@ export class Player {
     this.forceNative = false;
     this.graph.dispose();
     this.graph = new AudioGraph();
+    this.graph.setAutoResumeGuard(() => this.wantsPlay || this.playing);
     this.graphHadSignal = false;
+    this.resetHealthWatch();
     this.ensureGraph();
     if (this.graphHadSignal) {
       this.graph.setDeckGain(this.activeDeck, 1, 0);
@@ -789,27 +850,9 @@ export class Player {
         this.emit('audio', this.graph.sample(this.playing));
       }
 
-      // WebKit sometimes suspends or closes the AudioContext when another app
-      // takes over the system audio session. While the UI says we are playing,
-      // keep trying to resume it; if it stays dead, rebuild on the native path
-      // so the user hears audio again instead of a silent "playing" state.
-      if (this.playing && this.graphHadSignal && !this.forceNative) {
-        if (!this.graph.active) {
-          this.frame = 0;
-          this.rebuildAudioOutput(true);
-          return;
-        }
-        if (!this.graph.running) {
-          this.graph.resume();
-          this.graphSilentFrames += 1;
-          if (this.graphSilentFrames > 120) {
-            this.frame = 0;
-            this.rebuildAudioOutput(true);
-            return;
-          }
-        } else {
-          this.graphSilentFrames = 0;
-        }
+      if (this.checkAudioHealth()) {
+        this.frame = 0;
+        return;
       }
 
       this.checkProgress();
@@ -818,6 +861,97 @@ export class Player {
       this.frame = requestAnimationFrame(tick);
     };
     this.frame = requestAnimationFrame(tick);
+  }
+
+  /**
+   * Detects WKWebView AudioContext zombies after another app (e.g. YouTube)
+   * takes the macOS audio session: closed/suspended/interrupted contexts,
+   * frozen `ctx.currentTime`, or silently detached MediaElementSource nodes
+   * outputting exact digital zeros. Returns true when output was rebuilt.
+   */
+  private checkAudioHealth(): boolean {
+    if (
+      !this.playing ||
+      this.audio.paused ||
+      this.audio.ended ||
+      this.fading ||
+      !this.graphHadSignal ||
+      this.forceNative ||
+      this.rebuilding ||
+      this.vol <= 0
+    ) {
+      this.resetHealthWatch();
+      return false;
+    }
+
+    if (!this.graph.active) {
+      this.rebuildAudioOutput(true);
+      return true;
+    }
+
+    const now = performance.now();
+    const ctxTime = this.graph.currentTime;
+    const mediaTime = this.audio.currentTime || 0;
+
+    if (!this.graph.running) {
+      if (now - this.lastResumeAttemptAt >= 250) {
+        this.lastResumeAttemptAt = now;
+        this.graph.resume();
+      }
+      if (!this.stallStartAt) this.stallStartAt = now;
+      if (now - this.stallStartAt >= 900) {
+        this.rebuildAudioOutput(true);
+        return true;
+      }
+      return false;
+    }
+
+    if (this.lastCtxTime < 0) {
+      this.lastCtxTime = ctxTime;
+      this.lastMediaTime = mediaTime;
+      return false;
+    }
+
+    const ctxAdvanced = ctxTime > this.lastCtxTime + 0.001;
+    const mediaAdvanced = mediaTime > this.lastMediaTime + 0.05;
+
+    if (!ctxAdvanced) {
+      if (mediaAdvanced) {
+        if (!this.stallStartAt) this.stallStartAt = now;
+        if (now - this.stallStartAt >= 900) {
+          this.rebuildAudioOutput(true);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    this.stallStartAt = 0;
+    this.lastCtxTime = ctxTime;
+
+    if (!mediaAdvanced) return false;
+    this.lastMediaTime = mediaTime;
+
+    if (this.graph.isDigitalSilence()) {
+      if (!this.silenceStartAt) this.silenceStartAt = now;
+      const silentFor = now - this.silenceStartAt;
+      if (!this.silenceNudged && silentFor >= 300) {
+        this.silenceNudged = true;
+        this.graph.setDeckGain(this.activeDeck, 1, 0);
+        this.graph.setVolume(this.vol);
+      }
+      const limitMs = this.resumedAfterPause ? 1800 : 3200;
+      if (silentFor >= limitMs) {
+        this.rebuildAudioOutput(true);
+        return true;
+      }
+    } else {
+      this.silenceStartAt = 0;
+      this.silenceNudged = false;
+      this.resumedAfterPause = false;
+    }
+
+    return false;
   }
 
   private stopClock(): void {
@@ -886,7 +1020,10 @@ export class Player {
 
   /** Progress check for callers outside the rAF clock (timers keep running while the window is hidden). */
   tick(): void {
-    if (this.playing) this.checkProgress();
+    if (this.playing) {
+      if (this.checkAudioHealth()) return;
+      this.checkProgress();
+    }
   }
 
   private bindMediaSession(): void {
