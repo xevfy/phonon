@@ -4,6 +4,8 @@
 //! parsing audio tags, extracting cover art, and persisting playlists. The
 //! webview only ever sees plain JSON and `asset:` URLs for the actual media.
 
+mod airdrop;
+mod companion;
 mod downloader;
 pub mod library;
 pub mod model;
@@ -29,9 +31,11 @@ use store::Store;
 struct AppState {
     store: Mutex<Store>,
     data_dir: PathBuf,
+    cache_dir: PathBuf,
     covers_dir: PathBuf,
     lyrics_dir: PathBuf,
     import_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    companion: Arc<companion::CompanionState>,
 }
 
 static IMPORT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -51,7 +55,7 @@ impl Drop for ImportCancelGuard<'_> {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ImportResult {
+pub(crate) struct ImportResult {
     snapshot: Snapshot,
     imported_tracks: Vec<Track>,
     playlist_id: Option<String>,
@@ -262,12 +266,12 @@ fn prune_playlists(store: &mut Store) {
 }
 
 #[tauri::command]
-fn snapshot(state: State<'_, AppState>) -> Snapshot {
+fn snapshot(state: State<'_, Arc<AppState>>) -> Snapshot {
     state.snapshot()
 }
 
 #[tauri::command(async)]
-fn rescan(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+fn rescan(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<Vec<Track>, String> {
     let mut store = state.store.lock().map_err(|_| "store poisoned")?;
     Ok(scan_into(&app, &state, &mut store))
 }
@@ -275,7 +279,7 @@ fn rescan(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<Track>, Stri
 #[tauri::command(async)]
 fn add_folder(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     path: String,
 ) -> Result<Snapshot, String> {
     let canonical = fs::canonicalize(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -301,7 +305,7 @@ fn add_folder(
 #[tauri::command(async)]
 fn remove_folder(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     path: String,
 ) -> Result<Snapshot, String> {
     {
@@ -316,7 +320,7 @@ fn remove_folder(
 #[tauri::command]
 fn update_settings(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     settings: Settings,
 ) -> Result<Settings, String> {
     let mut store = state.store.lock().map_err(|_| "store poisoned")?;
@@ -334,19 +338,19 @@ fn update_settings(
 }
 
 #[tauri::command]
-fn toggle_favorite(state: State<'_, AppState>, path: String) -> Result<bool, String> {
+fn toggle_favorite(state: State<'_, Arc<AppState>>, path: String) -> Result<bool, String> {
     let mut store = state.store.lock().map_err(|_| "store poisoned")?;
     Ok(store.toggle_favorite(&path))
 }
 
 #[tauri::command]
-fn create_playlist(state: State<'_, AppState>, name: String) -> Result<Playlist, String> {
+fn create_playlist(state: State<'_, Arc<AppState>>, name: String) -> Result<Playlist, String> {
     let mut store = state.store.lock().map_err(|_| "store poisoned")?;
     Ok(store.create_playlist(&name))
 }
 
 #[tauri::command]
-fn delete_playlist(state: State<'_, AppState>, id: String) -> Result<(), String> {
+fn delete_playlist(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     let mut store = state.store.lock().map_err(|_| "store poisoned")?;
     store.delete_playlist(&id);
     Ok(())
@@ -354,7 +358,7 @@ fn delete_playlist(state: State<'_, AppState>, id: String) -> Result<(), String>
 
 #[tauri::command]
 fn rename_playlist(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     id: String,
     name: String,
 ) -> Result<Playlist, String> {
@@ -366,7 +370,7 @@ fn rename_playlist(
 
 #[tauri::command]
 fn add_to_playlist(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     id: String,
     tracks: Vec<String>,
 ) -> Result<Playlist, String> {
@@ -378,7 +382,7 @@ fn add_to_playlist(
 
 #[tauri::command]
 fn remove_from_playlist(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     id: String,
     track: String,
 ) -> Result<Playlist, String> {
@@ -396,14 +400,14 @@ fn reveal(app: AppHandle, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn record_play(state: State<'_, AppState>, path: String) -> Result<u32, String> {
+fn record_play(state: State<'_, Arc<AppState>>, path: String) -> Result<u32, String> {
     let mut store = state.store.lock().map_err(|_| "store poisoned")?;
     Ok(store.record_play(&path))
 }
 
 #[tauri::command]
 fn record_listen(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     id: String,
     track_id: String,
     started_at: i64,
@@ -422,7 +426,7 @@ fn record_listen(
 }
 
 #[tauri::command]
-fn listening_stats(state: State<'_, AppState>) -> Result<ListeningStats, String> {
+fn listening_stats(state: State<'_, Arc<AppState>>) -> Result<ListeningStats, String> {
     let store = state.store.lock().map_err(|_| "store poisoned")?;
     Ok(store.listening_stats())
 }
@@ -441,9 +445,8 @@ fn lyrics_cache_path(lyrics_dir: &Path, path: &str) -> PathBuf {
     lyrics_dir.join(format!("{}.lrc", library::fnv1a_hex(path.as_bytes())))
 }
 
-#[tauri::command(async)]
-fn get_lyrics(state: State<'_, AppState>, path: String) -> LyricsPayload {
-    let sidecar = Path::new(&path).with_extension("lrc");
+pub(crate) fn read_lyrics_for_path(lyrics_dir: &Path, path: &str) -> LyricsPayload {
+    let sidecar = Path::new(path).with_extension("lrc");
     if let Ok(text) = fs::read_to_string(&sidecar)
         && !text.trim().is_empty()
     {
@@ -454,7 +457,7 @@ fn get_lyrics(state: State<'_, AppState>, path: String) -> LyricsPayload {
         };
     }
 
-    let cached = lyrics_cache_path(&state.lyrics_dir, &path);
+    let cached = lyrics_cache_path(lyrics_dir, path);
     if let Ok(text) = fs::read_to_string(&cached)
         && !text.trim().is_empty()
     {
@@ -465,7 +468,7 @@ fn get_lyrics(state: State<'_, AppState>, path: String) -> LyricsPayload {
         };
     }
 
-    if let Some(text) = library::read_embedded_lyrics(Path::new(&path)) {
+    if let Some(text) = library::read_embedded_lyrics(Path::new(path)) {
         return LyricsPayload {
             synced: has_lrc_timestamps(&text),
             text,
@@ -480,8 +483,13 @@ fn get_lyrics(state: State<'_, AppState>, path: String) -> LyricsPayload {
     }
 }
 
+#[tauri::command(async)]
+fn get_lyrics(state: State<'_, Arc<AppState>>, path: String) -> LyricsPayload {
+    read_lyrics_for_path(&state.lyrics_dir, &path)
+}
+
 #[tauri::command]
-fn save_lyrics(state: State<'_, AppState>, path: String, text: String) -> Result<(), String> {
+fn save_lyrics(state: State<'_, Arc<AppState>>, path: String, text: String) -> Result<(), String> {
     fs::create_dir_all(&state.lyrics_dir).map_err(|e| e.to_string())?;
     let target = lyrics_cache_path(&state.lyrics_dir, &path);
     let tmp = target.with_extension(format!("lrc.{}.tmp", std::process::id()));
@@ -492,7 +500,7 @@ fn save_lyrics(state: State<'_, AppState>, path: String, text: String) -> Result
 #[tauri::command(async)]
 fn import_dropped(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     paths: Vec<String>,
 ) -> Result<DroppedResult, String> {
     let scope = app.asset_protocol_scope();
@@ -539,7 +547,7 @@ fn import_dropped(
 }
 
 #[tauri::command(async)]
-fn update_tags(state: State<'_, AppState>, args: TagUpdate) -> Result<Track, String> {
+fn update_tags(state: State<'_, Arc<AppState>>, args: TagUpdate) -> Result<Track, String> {
     library::write_tags(&args)?;
     let mut track = library::read_track(Path::new(&args.path), &state.covers_dir)
         .ok_or_else(|| "failed to re-read track".to_string())?;
@@ -552,7 +560,7 @@ fn update_tags(state: State<'_, AppState>, args: TagUpdate) -> Result<Track, Str
 
 #[tauri::command(async)]
 fn batch_update_artist(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     paths: Vec<String>,
     artist: String,
     album_artist: Option<String>,
@@ -576,7 +584,7 @@ fn batch_update_artist(
 }
 
 #[tauri::command]
-fn export_m3u(state: State<'_, AppState>, id: String, dest: String) -> Result<usize, String> {
+fn export_m3u(state: State<'_, Arc<AppState>>, id: String, dest: String) -> Result<usize, String> {
     let store = state.store.lock().map_err(|_| "store poisoned")?;
     let playlist = store
         .data
@@ -604,7 +612,7 @@ fn export_m3u(state: State<'_, AppState>, id: String, dest: String) -> Result<us
 #[tauri::command(async)]
 fn import_m3u(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     src: String,
 ) -> Result<M3uImportResult, String> {
     let src_path = Path::new(&src);
@@ -686,7 +694,7 @@ fn search_remote(query: String) -> Result<Vec<RemoteSearchItem>, String> {
 }
 
 #[tauri::command]
-fn cancel_import(state: State<'_, AppState>, job_id: Option<String>) {
+fn cancel_import(state: State<'_, Arc<AppState>>, job_id: Option<String>) {
     if let Ok(guard) = state.import_cancels.lock() {
         match job_id.as_deref().filter(|s| !s.is_empty()) {
             Some(id) => {
@@ -706,7 +714,15 @@ fn cancel_import(state: State<'_, AppState>, job_id: Option<String>) {
 #[tauri::command(async)]
 fn import_media(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
+    args: ImportArgs,
+) -> Result<ImportResult, String> {
+    run_import_job(&app, &state, args)
+}
+
+pub(crate) fn run_import_job(
+    app: &AppHandle,
+    state: &AppState,
     args: ImportArgs,
 ) -> Result<ImportResult, String> {
     let job_id = args
@@ -1252,6 +1268,67 @@ fn import_media(
     })
 }
 
+#[tauri::command]
+fn companion_status(
+    state: State<'_, Arc<AppState>>,
+    preferred_ip: Option<String>,
+) -> companion::CompanionStatus {
+    state.companion.status(preferred_ip)
+}
+
+#[tauri::command]
+async fn companion_start(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    port: Option<u16>,
+    preferred_ip: Option<String>,
+) -> Result<companion::CompanionStatus, String> {
+    companion::CompanionState::start(app, Arc::clone(&*state), port, preferred_ip).await
+}
+
+#[tauri::command]
+fn companion_stop(state: State<'_, Arc<AppState>>) -> companion::CompanionStatus {
+    state.companion.stop()
+}
+
+#[tauri::command]
+fn companion_rotate_token(state: State<'_, Arc<AppState>>) -> companion::CompanionStatus {
+    state.companion.rotate_token()
+}
+
+#[tauri::command]
+fn companion_set_auto_start(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> companion::CompanionStatus {
+    state.companion.set_auto_start(enabled)
+}
+
+#[tauri::command]
+fn companion_sync_state(state: State<'_, Arc<AppState>>, payload: serde_json::Value) {
+    state.companion.sync_state(payload);
+}
+
+#[tauri::command]
+fn companion_sync_pulse(state: State<'_, Arc<AppState>>, bass: f32, energy: f32, kick: f32) {
+    state.companion.sync_pulse(bass, energy, kick);
+}
+
+#[tauri::command(async)]
+fn airdrop_send(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    paths: Vec<String>,
+    convert_compat: bool,
+) -> Result<airdrop::AirdropResult, String> {
+    airdrop::send_via_airdrop(&app, paths, convert_compat, &state.cache_dir)
+}
+
+#[tauri::command(async)]
+fn read_clipboard_text() -> Result<String, String> {
+    airdrop::read_clipboard_text()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
@@ -1292,13 +1369,30 @@ pub fn run() {
 
             telemetry::maybe_ping_async(data_dir.clone(), app_ver, telemetry_on);
 
-            app.manage(AppState {
+            let companion = companion::CompanionState::load(&data_dir);
+            let auto_start_companion = companion.auto_start_enabled();
+            let app_state = Arc::new(AppState {
                 store: Mutex::new(store),
                 data_dir,
+                cache_dir,
                 covers_dir,
                 lyrics_dir,
                 import_cancels: Mutex::new(HashMap::new()),
+                companion,
             });
+            app.manage(Arc::clone(&app_state));
+
+            if auto_start_companion {
+                let handle = app.handle().clone();
+                let st = Arc::clone(&app_state);
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) =
+                        companion::CompanionState::start(handle, st, None, None).await
+                    {
+                        eprintln!("[companion] auto-start failed: {err}");
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1330,7 +1424,16 @@ pub fn run() {
             search_remote,
             cancel_import,
             import_media,
-            lattice_managed
+            lattice_managed,
+            companion_status,
+            companion_start,
+            companion_stop,
+            companion_rotate_token,
+            companion_set_auto_start,
+            companion_sync_state,
+            companion_sync_pulse,
+            airdrop_send,
+            read_clipboard_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running Phonon");

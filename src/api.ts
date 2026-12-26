@@ -201,6 +201,51 @@ export interface DroppedResult {
   addedFolders: number;
 }
 
+export interface CompanionLastImport {
+  input: string;
+  status: 'running' | 'done' | 'error';
+  message: string;
+  atMs: number;
+}
+
+export interface CompanionStatus {
+  running: boolean;
+  port: number;
+  token: string;
+  ip: string;
+  ips: string[];
+  url: string;
+  mdnsHost?: string | null;
+  mdnsUrl?: string | null;
+  shortcutUrl: string;
+  qrSvg: string;
+  clients: number;
+  autoStart: boolean;
+  lastImport: CompanionLastImport | null;
+}
+
+export interface CompanionCommand {
+  cmd: string;
+  id?: string;
+  positionMs?: number;
+  value?: number;
+  preset?: string;
+  minutes?: number;
+}
+
+export interface CompanionImportedEvent {
+  snapshot: Snapshot;
+  importedTracks: Track[];
+  playlistId: string | null;
+  playNow: boolean;
+  source: string;
+}
+
+export interface AirdropResult {
+  sentCount: number;
+  transcodedCount: number;
+}
+
 export const api = {
   snapshot: () => invoke<Snapshot>('snapshot'),
   rescan: () => invoke<Track[]>('rescan'),
@@ -266,6 +311,29 @@ export const api = {
   },
   onScanProgress: (cb: (progress: ScanProgress) => void) =>
     listen<ScanProgress>('library:progress', (event) => cb(event.payload)),
+  companionStatus: (preferredIp?: string) =>
+    invoke<CompanionStatus>('companion_status', { preferredIp: preferredIp ?? null }),
+  companionStart: (port?: number, preferredIp?: string) =>
+    invoke<CompanionStatus>('companion_start', { port: port ?? null, preferredIp: preferredIp ?? null }),
+  companionStop: () => invoke<CompanionStatus>('companion_stop'),
+  companionRotateToken: () => invoke<CompanionStatus>('companion_rotate_token'),
+  companionSetAutoStart: (enabled: boolean) =>
+    invoke<CompanionStatus>('companion_set_auto_start', { enabled }),
+  companionSyncState: (payload: Record<string, unknown>) =>
+    invoke<void>('companion_sync_state', { payload }),
+  companionSyncPulse: (bass: number, energy: number, kick: number) =>
+    invoke<void>('companion_sync_pulse', { bass, energy, kick }),
+  airdropSend: (paths: string[], convertCompat = true) =>
+    invoke<AirdropResult>('airdrop_send', { paths, convertCompat }),
+  readClipboardText: () => invoke<string>('read_clipboard_text'),
+  onCompanionCommand: (cb: (cmd: CompanionCommand) => void) =>
+    listen<CompanionCommand>('companion:command', (event) => cb(event.payload)),
+  onCompanionImported: (cb: (ev: CompanionImportedEvent) => void) =>
+    listen<CompanionImportedEvent>('companion:imported', (event) => cb(event.payload)),
+  onCompanionClients: (cb: (count: number) => void) =>
+    listen<number>('companion:clients', (event) => cb(event.payload)),
+  onCompanionImportStatus: (cb: (info: CompanionLastImport) => void) =>
+    listen<CompanionLastImport>('companion:import', (event) => cb(event.payload)),
   bumpCoverVersion: () => {
     coverBust = Date.now();
   },

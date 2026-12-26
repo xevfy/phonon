@@ -1,0 +1,1989 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Phonon" />
+  <meta name="theme-color" content="#0b0b0f" id="meta-theme" />
+  <link rel="manifest" href="/manifest.webmanifest" id="manifest-link" />
+  <link rel="apple-touch-icon" href="/icon.png" />
+  <link rel="icon" href="/icon.png" />
+  <title>Phonon</title>
+  <style>
+    :root {
+      --bg: #0b0b0f;
+      --fg: #f7f7fa;
+      --fg-2: rgba(247, 247, 250, 0.62);
+      --fg-3: rgba(247, 247, 250, 0.36);
+      --tint: rgba(255, 255, 255, 0.09);
+      --tint-2: rgba(255, 255, 255, 0.15);
+      --hair: rgba(255, 255, 255, 0.08);
+      --accent: #8b7cff;
+      --accent-2: #d36bff;
+      --ok: #30d158;
+      --sheet-bg: rgba(24, 24, 30, 0.92);
+      --bar-bg: rgba(18, 18, 24, 0.72);
+      --safe-t: env(safe-area-inset-top, 0px);
+      --safe-b: env(safe-area-inset-bottom, 0px);
+      --safe-l: env(safe-area-inset-left, 0px);
+      --safe-r: env(safe-area-inset-right, 0px);
+      color-scheme: dark;
+    }
+
+    :root[data-theme="light"] {
+      --bg: #f5f5f8;
+      --fg: #141418;
+      --fg-2: rgba(20, 20, 24, 0.58);
+      --fg-3: rgba(20, 20, 24, 0.34);
+      --tint: rgba(20, 20, 24, 0.06);
+      --tint-2: rgba(20, 20, 24, 0.11);
+      --hair: rgba(20, 20, 24, 0.08);
+      --sheet-bg: rgba(248, 248, 252, 0.94);
+      --bar-bg: rgba(250, 250, 254, 0.78);
+      color-scheme: light;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-touch-callout: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+      overscroll-behavior: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Ambient artwork backdrop */
+    .bg-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .bg-art {
+      position: absolute;
+      inset: -18%;
+      background-size: cover;
+      background-position: center;
+      filter: blur(72px) saturate(1.45) brightness(0.58);
+      transform: scale(1.1);
+      opacity: 0;
+      transition: opacity 700ms ease, background-image 700ms ease;
+    }
+
+    :root[data-theme="light"] .bg-art {
+      filter: blur(72px) saturate(1.25) brightness(1.1);
+      opacity: 0;
+    }
+
+    .bg-art.has-art { opacity: 0.72; }
+    :root[data-theme="light"] .bg-art.has-art { opacity: 0.34; }
+
+    .bg-glow {
+      position: absolute;
+      inset: -20%;
+      background:
+        radial-gradient(ellipse 70% 55% at 22% 16%, color-mix(in srgb, var(--accent) 42%, transparent), transparent 65%),
+        radial-gradient(ellipse 65% 55% at 84% 78%, color-mix(in srgb, var(--accent-2) 30%, transparent), transparent 65%);
+      opacity: calc(0.68 + var(--energy, 0) * 0.28 + var(--kick, 0) * 0.22);
+      transform: scale(calc(1 + var(--bass, 0) * 0.08 + var(--kick, 0) * 0.06));
+      transition: background 900ms ease, transform 110ms linear, opacity 110ms linear;
+      will-change: transform, opacity;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .bg-glow { transform: none; opacity: 0.72; }
+    }
+
+    .bg-scrim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(8,8,12,0.18) 0%, rgba(8,8,12,0.48) 58%, rgba(8,8,12,0.88) 100%);
+    }
+
+    :root[data-theme="light"] .bg-scrim {
+      background: linear-gradient(180deg, rgba(245,245,248,0.28) 0%, rgba(245,245,248,0.68) 60%, rgba(245,245,248,0.94) 100%);
+    }
+
+    /* App shell */
+    .shell {
+      position: relative;
+      z-index: 1;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      padding: var(--safe-t) var(--safe-r) 0 var(--safe-l);
+    }
+
+    .views {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .pane {
+      position: absolute;
+      inset: 0;
+      display: none;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding-bottom: calc(68px + var(--safe-b));
+    }
+    .pane.active { display: block; }
+
+    /* Remote pane — fits a single iPhone screen without scroll */
+    .pane-remote.active {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+      padding: 8px 24px calc(74px + var(--safe-b));
+      max-width: 460px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .top-mini {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 30px;
+      flex: 0 0 auto;
+    }
+
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: var(--fg-2);
+    }
+
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--fg-3);
+    }
+    .live-badge.online .live-dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .live-badge.local .live-dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+    .live-badge.online, .live-badge.local { color: var(--fg); }
+
+    .mini-brand {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--fg-3);
+    }
+
+    /* Artwork hero */
+    .art-slot {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px 0 18px;
+    }
+
+    .art {
+      position: relative;
+      width: 100%;
+      max-width: min(360px, 44dvh);
+      aspect-ratio: 1;
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--tint);
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.5), 0 4px 16px rgba(0, 0, 0, 0.3);
+      transform: translateX(var(--swipe-x, 0px)) scale(0.92);
+      transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 420ms ease;
+      touch-action: pan-y;
+      user-select: none;
+      will-change: transform;
+    }
+
+    .art.swiping { transition: none; }
+
+    body.is-playing .art {
+      transform: translateX(var(--swipe-x, 0px)) scale(calc(1 + var(--kick, 0) * 0.032));
+      box-shadow: 0 32px 72px rgba(0, 0, 0, 0.58), 0 6px 20px rgba(0, 0, 0, 0.34);
+    }
+
+    .heart-burst {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+      color: #fff;
+      opacity: 0;
+      transform: scale(0.6);
+      filter: drop-shadow(0 6px 22px rgba(0,0,0,0.5));
+      transition: opacity 220ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .heart-burst.pop { opacity: 0.95; transform: scale(1.12); }
+
+    .sleep-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 0;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      padding: 4px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .sleep-pill:active { background: var(--tint); }
+    .sleep-pill.active {
+      background: color-mix(in srgb, var(--accent) 24%, transparent);
+      color: var(--fg);
+    }
+
+    .meta-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+
+    .meta-fav {
+      border: 0;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--tint);
+      color: var(--fg-2);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: transform 140ms ease, color 140ms ease, background 140ms ease;
+    }
+    .meta-fav:active { transform: scale(0.88); }
+    .meta-fav.active {
+      color: #ff4f79;
+      background: rgba(255, 79, 121, 0.16);
+    }
+
+    .art img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .art-empty {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 42%, #1d1d24), #14141a);
+      color: rgba(255, 255, 255, 0.55);
+      font-size: 64px;
+    }
+
+    /* Lower controls stack */
+    .ctrl-stack {
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .meta-text { min-width: 0; flex: 1; }
+    .meta-title {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .meta-sub {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--fg-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+
+    .meta-dl {
+      flex: 0 0 auto;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--tint);
+      color: var(--fg);
+      display: grid;
+      place-items: center;
+      text-decoration: none;
+    }
+    .meta-dl:active { background: var(--tint-2); transform: scale(0.92); }
+
+    /* Custom Apple-style sliders */
+    .scrub-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .bar-track {
+      position: relative;
+      height: 22px;
+      display: flex;
+      align-items: center;
+      touch-action: none;
+      cursor: pointer;
+    }
+
+    .bar-rail {
+      position: relative;
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--tint-2);
+      overflow: hidden;
+      transition: height 160ms ease;
+    }
+
+    .bar-track.dragging .bar-rail { height: 7px; }
+
+    .bar-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--fg);
+    }
+
+    .times {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-3);
+      letter-spacing: 0.01em;
+    }
+
+    /* Transport */
+    .transport {
+      display: grid;
+      grid-template-columns: 40px 1fr 72px 1fr 40px;
+      align-items: center;
+      justify-items: center;
+      margin: 2px 0;
+    }
+
+    .t-btn {
+      border: 0;
+      background: transparent;
+      color: var(--fg);
+      padding: 0;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: transform 110ms ease, opacity 140ms ease, background 140ms ease;
+    }
+    .t-btn:active { transform: scale(0.88); background: var(--tint); }
+    .t-btn.dim { color: var(--fg-3); width: 40px; height: 40px; }
+    .t-btn.dim.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+
+    .play-big {
+      width: 72px;
+      height: 72px;
+      border: 0;
+      border-radius: 50%;
+      background: var(--fg);
+      color: #0b0b0f;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      transition: transform 110ms ease;
+    }
+    :root[data-theme="light"] .play-big { color: #fff; }
+    .play-big:active { transform: scale(0.91); }
+
+    /* Volume */
+    .vol-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg-3);
+    }
+    .vol-row .bar-track { flex: 1; height: 20px; }
+
+    /* Quick action bar under volume */
+    .quick-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px;
+    }
+
+    .q-btn {
+      border: 0;
+      background: var(--tint);
+      color: var(--fg-2);
+      height: 38px;
+      border-radius: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 140ms ease, color 140ms ease, transform 110ms ease;
+    }
+    .q-btn:active { transform: scale(0.96); background: var(--tint-2); }
+    .q-btn.active {
+      background: color-mix(in srgb, var(--accent) 26%, transparent);
+      color: var(--fg);
+    }
+
+    /* Library pane */
+    .lib-wrap {
+      max-width: 620px;
+      margin: 0 auto;
+      padding: 12px 18px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .page-h1 {
+      margin: 2px 0 0;
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+    }
+
+    .seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 3px;
+      border-radius: 12px;
+      background: var(--tint);
+    }
+    .seg button {
+      border: 0;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: background 180ms ease, color 180ms ease;
+    }
+    .seg button.active {
+      background: var(--fg);
+      color: var(--bg);
+    }
+
+    .search-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 12px;
+      border-radius: 12px;
+      background: var(--tint);
+      color: var(--fg-2);
+    }
+    .search-box input {
+      flex: 1;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--fg);
+      font-size: 15px;
+      min-width: 0;
+    }
+    .search-box input::placeholder { color: var(--fg-3); }
+
+    .send-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px;
+      padding-left: 12px;
+      border-radius: 12px;
+      background: var(--tint);
+    }
+    .send-toggle input {
+      flex: 1;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--fg);
+      font-size: 14px;
+      min-width: 0;
+    }
+    .send-toggle input::placeholder { color: var(--fg-3); }
+    .send-go {
+      border: 0;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      height: 30px;
+      padding: 0 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .track-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: 48px 1fr 36px;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 2px;
+      border: 0;
+      background: transparent;
+      color: var(--fg);
+      text-align: left;
+      width: 100%;
+      cursor: pointer;
+      border-bottom: 1px solid var(--hair);
+    }
+    .row:last-child { border-bottom: 0; }
+    .row:active { opacity: 0.65; }
+    .row.current .row-title { color: var(--accent); }
+
+    .row-art {
+      width: 48px;
+      height: 48px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--tint);
+      display: grid;
+      place-items: center;
+      color: var(--fg-3);
+      font-size: 18px;
+    }
+    .row-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .row-meta { min-width: 0; }
+    .row-title {
+      font-size: 15px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row-sub {
+      font-size: 13px;
+      color: var(--fg-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+    }
+    .row-dl {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      color: var(--fg-3);
+      display: grid;
+      place-items: center;
+      text-decoration: none;
+    }
+    .row-dl:active { color: var(--fg); background: var(--tint); }
+
+    /* Stage / Karaoke pane */
+    .pane-stage.active {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 8px 22px calc(66px + var(--safe-b));
+    }
+
+    .stage-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: auto 1fr;
+      gap: 10px;
+      max-width: 1120px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .stage-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .stage-cover {
+      width: 48px;
+      height: 48px;
+      border-radius: 9px;
+      overflow: hidden;
+      flex: 0 0 auto;
+      background: var(--tint);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.36);
+    }
+    .stage-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .stage-meta { min-width: 0; flex: 1; }
+    .stage-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .stage-artist {
+      font-size: 13px;
+      color: var(--fg-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .stage-ctrl {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: 0 0 auto;
+    }
+    .stage-ctrl .t-btn { width: 38px; height: 38px; }
+    .stage-ctrl .prev-btn, .stage-ctrl .next-btn { display: none; }
+
+    .lyrics-pane {
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 18vh 0 30vh;
+      scroll-behavior: smooth;
+      mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 84%, transparent 100%);
+      -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 84%, transparent 100%);
+    }
+    .lyrics-pane::-webkit-scrollbar { display: none; }
+
+    .lyric-line {
+      border: 0;
+      background: transparent;
+      width: 100%;
+      text-align: left;
+      padding: 9px 2px;
+      font-size: 25px;
+      font-weight: 700;
+      line-height: 1.24;
+      letter-spacing: -0.025em;
+      color: var(--fg);
+      opacity: 0.28;
+      filter: blur(0.6px);
+      transform-origin: left center;
+      transition: opacity 280ms ease, transform 300ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms ease;
+      cursor: pointer;
+    }
+    .lyric-line.near { opacity: 0.56; filter: none; }
+    .lyric-line.active {
+      opacity: 1;
+      filter: none;
+      transform: scale(1.03);
+    }
+    .lyrics-empty {
+      text-align: center;
+      color: var(--fg-2);
+      padding-top: 10vh;
+      font-size: 15px;
+    }
+
+    /* Bottom translucent tab bar */
+    .tabbar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 20;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      padding: 6px calc(18px + var(--safe-r)) calc(6px + var(--safe-b)) calc(18px + var(--safe-l));
+      background: var(--bar-bg);
+      border-top: 1px solid var(--hair);
+      backdrop-filter: saturate(180%) blur(28px);
+      -webkit-backdrop-filter: saturate(180%) blur(28px);
+    }
+
+    .tab {
+      border: 0;
+      background: transparent;
+      color: var(--fg-3);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      padding: 4px 0;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+    }
+    .tab svg { width: 22px; height: 22px; }
+    .tab.active { color: var(--fg); }
+
+    /* Landscape karaoke layout */
+    @media (orientation: landscape) and (min-width: 560px) {
+      .pane-stage.active {
+        padding: 12px calc(24px + var(--safe-r)) calc(52px + var(--safe-b)) calc(24px + var(--safe-l));
+      }
+      .stage-grid {
+        height: 100%;
+        grid-template-columns: minmax(210px, 34%) 1fr;
+        grid-template-rows: 1fr;
+        align-items: center;
+        gap: 28px;
+      }
+      .stage-left {
+        height: 100%;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        gap: 10px;
+      }
+      .stage-cover {
+        width: clamp(110px, 40dvh, 230px);
+        height: clamp(110px, 40dvh, 230px);
+        border-radius: 14px;
+      }
+      .stage-meta { flex: 0 0 auto; width: 100%; }
+      .stage-title {
+        font-size: clamp(17px, 4.8dvh, 22px);
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+      }
+      .stage-ctrl { margin-top: 2px; gap: 6px; }
+      .stage-ctrl .prev-btn, .stage-ctrl .next-btn { display: grid; }
+      .lyric-line { font-size: clamp(22px, 3.4vw, 34px); padding: 8px 6px; }
+      .lyrics-pane { height: 100%; padding: 20vh 0 24vh; }
+      .tabbar {
+        padding: 4px calc(24px + var(--safe-r)) calc(4px + var(--safe-b)) calc(24px + var(--safe-l));
+      }
+      .tab {
+        flex-direction: row;
+        gap: 6px;
+        font-size: 12px;
+        padding: 8px 0;
+      }
+      .tab svg { width: 18px; height: 18px; }
+    }
+
+    /* Bottom sheets (Queue & EQ) */
+    .sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      background: rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 220ms ease;
+    }
+    .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
+
+    .sheet {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 31;
+      max-height: 70dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--sheet-bg);
+      border-top: 1px solid var(--hair);
+      border-radius: 24px 24px 0 0;
+      backdrop-filter: saturate(180%) blur(32px);
+      -webkit-backdrop-filter: saturate(180%) blur(32px);
+      padding: 10px 18px calc(26px + var(--safe-b));
+      transform: translateY(105%);
+      transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .sheet.open { transform: translateY(0); }
+
+    .sheet-grab {
+      width: 36px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--fg-3);
+      margin: 0 auto 12px;
+      flex: 0 0 auto;
+    }
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      flex: 0 0 auto;
+    }
+    .sheet-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .sheet-body {
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      min-height: 0;
+    }
+
+    .eq-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      padding: 4px 0;
+    }
+    .chip {
+      border: 0;
+      background: var(--tint);
+      color: var(--fg);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .chip.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .chip-sm {
+      border: 0;
+      background: var(--tint);
+      color: var(--fg-2);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .chip-sm.active { background: var(--accent); color: #fff; }
+
+    /* Auth wall & toast */
+    .auth-wall {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: var(--bg);
+      display: grid;
+      place-items: center;
+      padding: 28px;
+      text-align: center;
+    }
+    .auth-card {
+      max-width: 320px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      align-items: center;
+    }
+    .auth-card img { width: 64px; height: 64px; border-radius: 16px; }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      top: calc(var(--safe-t) + 12px);
+      transform: translateX(-50%) translateY(-16px);
+      background: var(--sheet-bg);
+      border: 1px solid var(--hair);
+      color: var(--fg);
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms ease, transform 220ms ease;
+      z-index: 50;
+      max-width: calc(100% - 32px);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .hidden { display: none !important; }
+    svg { display: block; fill: currentColor; }
+  </style>
+</head>
+<body>
+  <div class="bg-layer">
+    <div class="bg-art" id="bg-art"></div>
+    <div class="bg-glow"></div>
+    <div class="bg-scrim"></div>
+  </div>
+
+  <div class="shell">
+    <main class="views">
+      <!-- Remote / Now Playing -->
+      <section class="pane pane-remote active" id="pane-remote">
+        <div class="top-mini">
+          <span class="live-badge" id="status-chip"><span class="live-dot"></span><span id="status-text">Подключение…</span></span>
+          <button class="sleep-pill" id="btn-sleep" aria-label="Таймер сна">
+            <svg viewBox="0 0 24 24" width="14" height="14"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>
+            <span id="sleep-label">Сон</span>
+          </button>
+        </div>
+
+        <div class="art-slot">
+          <div class="art" id="r-cover"><div class="art-empty">♪</div></div>
+        </div>
+
+        <div class="ctrl-stack">
+          <div class="meta-row">
+            <div class="meta-text">
+              <div class="meta-title" id="r-title">Ничего не играет</div>
+              <div class="meta-sub" id="r-artist">Выбери трек в медиатеке</div>
+            </div>
+            <div class="meta-actions">
+              <button class="meta-fav" id="btn-fav-cur" aria-label="Избранное">
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+              </button>
+              <a class="meta-dl hidden" id="btn-save-cur" href="#" download aria-label="Сохранить">
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
+              </a>
+            </div>
+          </div>
+
+          <div class="scrub-wrap">
+            <div class="bar-track" id="seek-track" role="slider" aria-label="Позиция">
+              <div class="bar-rail"><div class="bar-fill" id="seek-fill"></div></div>
+            </div>
+            <div class="times"><span id="r-cur">0:00</span><span id="r-dur">0:00</span></div>
+          </div>
+
+          <div class="transport">
+            <button class="t-btn dim" id="btn-shuffle" aria-label="Перемешать">
+              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+            </button>
+            <button class="t-btn" id="btn-prev" aria-label="Предыдущий">
+              <svg viewBox="0 0 24 24" width="32" height="32"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+            </button>
+            <button class="play-big" id="btn-play" aria-label="Воспроизведение">
+              <svg id="ico-play" viewBox="0 0 24 24" width="34" height="34" style="margin-left:2px"><path d="M8 5v14l11-7z"/></svg>
+              <svg id="ico-pause" class="hidden" viewBox="0 0 24 24" width="34" height="34"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+            </button>
+            <button class="t-btn" id="btn-next" aria-label="Следующий">
+              <svg viewBox="0 0 24 24" width="32" height="32"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+            </button>
+            <button class="t-btn dim" id="btn-repeat" aria-label="Повтор">
+              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
+            </button>
+          </div>
+
+          <div class="vol-row">
+            <svg viewBox="0 0 24 24" width="16" height="16"><path d="M7 9v6h4l5 5V4l-5 5H7z"/></svg>
+            <div class="bar-track" id="vol-track" role="slider" aria-label="Громкость">
+              <div class="bar-rail"><div class="bar-fill" id="vol-fill"></div></div>
+            </div>
+            <svg viewBox="0 0 24 24" width="17" height="17"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+          </div>
+
+          <div class="quick-row">
+            <button class="q-btn" id="btn-handoff">
+              <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 1a9 9 0 0 0-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7a9 9 0 0 0-9-9z"/></svg>
+              <span id="handoff-label">На iPhone</span>
+            </button>
+            <button class="q-btn" id="btn-open-eq">
+              <svg viewBox="0 0 24 24" width="15" height="15"><path d="M10 20h4V4h-4v16zm-6 0h4v-8H4v8zM16 9v11h4V9h-4z"/></svg>
+              <span>EQ</span>
+            </button>
+            <button class="q-btn" id="btn-open-queue">
+              <svg viewBox="0 0 24 24" width="15" height="15"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>
+              <span>Очередь</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Library -->
+      <section class="pane" id="pane-lib">
+        <div class="lib-wrap">
+          <h1 class="page-h1">Медиатека</h1>
+
+          <div class="seg" role="tablist">
+            <button id="mode-mac" class="active">На Mac</button>
+            <button id="mode-phone">На iPhone</button>
+          </div>
+
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+            <input id="lib-search" type="search" placeholder="Поиск треков и артистов" autocomplete="off" />
+          </div>
+
+          <div class="send-toggle">
+            <input id="send-url" type="url" placeholder="Ссылка YouTube / Яндекс / Spotify…" autocomplete="off" />
+            <button class="send-go" id="send-go">На Mac</button>
+          </div>
+          <div id="send-status" class="row-sub hidden"></div>
+
+          <div class="track-list" id="lib-list"></div>
+        </div>
+      </section>
+
+      <!-- Stage / Karaoke -->
+      <section class="pane pane-stage" id="pane-stage">
+        <div class="stage-grid">
+          <div class="stage-left">
+            <div class="stage-cover" id="s-cover"><div class="art-empty" style="font-size:28px">♪</div></div>
+            <div class="stage-meta">
+              <div class="stage-title" id="s-title">Phonon</div>
+              <div class="stage-artist" id="s-artist">Поверни iPhone для караоке</div>
+            </div>
+            <div class="stage-ctrl">
+              <button class="t-btn prev-btn" id="s-prev" aria-label="Предыдущий"><svg viewBox="0 0 24 24" width="24" height="24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+              <button class="t-btn" id="s-play" aria-label="Воспроизведение">
+                <svg id="s-ico-play" viewBox="0 0 24 24" width="26" height="26"><path d="M8 5v14l11-7z"/></svg>
+                <svg id="s-ico-pause" class="hidden" viewBox="0 0 24 24" width="26" height="26"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+              </button>
+              <button class="t-btn next-btn" id="s-next" aria-label="Следующий"><svg viewBox="0 0 24 24" width="24" height="24"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
+            </div>
+          </div>
+          <div class="lyrics-pane" id="lyrics-pane">
+            <div class="lyrics-empty">Текст появится, когда заиграет трек.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <nav class="tabbar" role="tablist">
+      <button class="tab active" data-tab="remote">
+        <svg viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>
+        <span>Пульт</span>
+      </button>
+      <button class="tab" data-tab="lib">
+        <svg viewBox="0 0 24 24"><path d="M20 2H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-2 5h-3v5.5a2.5 2.5 0 1 1-2-2.45V5h5v2zM4 6H2v14a2 2 0 0 0 2 2h14v-2H4V6z"/></svg>
+        <span>Медиатека</span>
+      </button>
+      <button class="tab" data-tab="stage">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z"/></svg>
+        <span>Текст</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Sheets -->
+  <div class="sheet-backdrop" id="sheet-backdrop"></div>
+
+  <div class="sheet" id="sheet-queue" aria-hidden="true">
+    <div class="sheet-grab"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">Далее в очереди</span>
+      <span class="row-sub" id="queue-count">0</span>
+    </div>
+    <div class="sheet-body">
+      <div class="track-list" id="queue-list"></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheet-eq" aria-hidden="true">
+    <div class="sheet-grab"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">Эквалайзер на Mac</span>
+      <button class="chip-sm" id="btn-eq-toggle">Выкл</button>
+    </div>
+    <div class="sheet-body">
+      <div class="eq-grid" id="eq-chips"></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheet-sleep" aria-hidden="true">
+    <div class="sheet-grab"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">Таймер сна на Mac</span>
+      <button class="chip-sm" id="btn-sleep-off">Выкл</button>
+    </div>
+    <div class="sheet-body">
+      <div class="eq-grid">
+        <button class="chip" data-sleep="15">15 минут</button>
+        <button class="chip" data-sleep="30">30 минут</button>
+        <button class="chip" data-sleep="45">45 минут</button>
+        <button class="chip" data-sleep="60">1 час</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="auth-wall hidden" id="auth-wall">
+    <div class="auth-card">
+      <img src="/icon.png" alt="Phonon" />
+      <h2 style="margin:4px 0 0;font-size:20px;font-weight:700">Отсканируй QR-код</h2>
+      <p style="margin:0;color:var(--fg-2);font-size:14px;line-height:1.45">
+        Открой Phonon на Mac → иконка устройств вверху и наведи камеру iPhone на QR-код.
+      </p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <audio id="local-audio" preload="metadata" playsinline></audio>
+
+  <script>
+    (() => {
+      const EQ_PRESETS = [
+        { id: 'flat', label: 'Ровный' },
+        { id: 'bass', label: 'Бас' },
+        { id: 'club', label: 'Клуб' },
+        { id: 'electronic', label: 'Электроника' },
+        { id: 'vocal', label: 'Вокал' },
+        { id: 'acoustic', label: 'Акустика' },
+        { id: 'night', label: 'Ночной' },
+      ];
+
+      const $ = (id) => document.getElementById(id);
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const fmt = (ms) => {
+        const s = Math.max(0, Math.floor((ms || 0) / 1000));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      };
+
+      const urlTok = new URLSearchParams(location.search).get('t') || new URLSearchParams(location.search).get('token');
+      if (urlTok) {
+        try { localStorage.setItem('phonon.tok', urlTok); } catch {}
+        history.replaceState(null, '', location.pathname);
+      }
+      const savedTok = () => {
+        try { return localStorage.getItem('phonon.tok') || ''; } catch { return ''; }
+      };
+      if (savedTok()) {
+        const ml = $('manifest-link');
+        if (ml) ml.href = '/manifest.webmanifest?t=' + encodeURIComponent(savedTok());
+      }
+
+      const audio = $('local-audio');
+      let ws = null;
+      let reconnectTimer = 0;
+      let wsOnline = false;
+      let activeTab = 'remote';
+      let libMode = 'mac';
+      let localMode = false;
+      let seekDragging = false;
+      let volDragging = false;
+      let wakeLock = null;
+
+      let macState = {
+        playing: false,
+        positionMs: 0,
+        durationMs: 0,
+        volume: 0.85,
+        shuffle: false,
+        repeat: 'off',
+        eqEnabled: false,
+        eqPreset: 'flat',
+        ambientColor: '#8b7cff',
+        accentColor: '#d36bff',
+        dark: true,
+        track: null,
+        queue: [],
+      };
+      let localTrack = null;
+      let libraryTracks = [];
+      let lyricsSid = '';
+      let parsedLyrics = { synced: false, lines: [] };
+      let lastActiveLyric = -1;
+      let lastStateStamp = 0;
+      let toastTimer = 0;
+
+      const showToast = (msg) => {
+        const el = $('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+      };
+
+      const apiUrl = (path) => {
+        const t = savedTok();
+        if (!t) return path;
+        return path + (path.includes('?') ? '&' : '?') + 't=' + encodeURIComponent(t);
+      };
+
+      const openSheet = (id) => {
+        $('sheet-backdrop').classList.add('open');
+        document.querySelectorAll('.sheet').forEach((s) => {
+          const isOpen = s.id === id;
+          s.classList.toggle('open', isOpen);
+          s.setAttribute('aria-hidden', String(!isOpen));
+        });
+      };
+      const closeSheets = () => {
+        $('sheet-backdrop').classList.remove('open');
+        document.querySelectorAll('.sheet').forEach((s) => {
+          s.classList.remove('open');
+          s.setAttribute('aria-hidden', 'true');
+        });
+      };
+      $('sheet-backdrop').addEventListener('click', closeSheets);
+
+      const parseLrc = (raw) => {
+        if (!raw || !raw.trim()) return { synced: false, lines: [] };
+        let offset = 0;
+        const timed = [];
+        const plain = [];
+        const tsRe = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+        for (const rawLine of raw.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const off = line.match(/^\[offset:([+-]?\d+)\]$/i);
+          if (off) { offset = Number(off[1]) || 0; continue; }
+          tsRe.lastIndex = 0;
+          const matches = [...line.matchAll(tsRe)];
+          if (!matches.length) {
+            if (!/^\[[a-z]+:.*\]$/i.test(line)) plain.push({ timeMs: null, text: line });
+            continue;
+          }
+          const text = line.replace(tsRe, '').trim() || '♪';
+          for (const m of matches) {
+            const frac = m[3] || '0';
+            const ms = frac.length === 3 ? Number(frac) : Number(frac.padEnd(2, '0')) * 10;
+            timed.push({ timeMs: Math.max(0, Number(m[1]) * 60000 + Number(m[2]) * 1000 + ms + offset), text });
+          }
+        }
+        if (timed.length) {
+          timed.sort((a, b) => a.timeMs - b.timeMs);
+          return { synced: true, lines: timed };
+        }
+        return { synced: false, lines: plain };
+      };
+
+      const sendCmd = (cmd) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(cmd));
+          return;
+        }
+        fetch(apiUrl('/api/command'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cmd),
+        }).catch(() => {});
+      };
+
+      const currentTrack = () => (localMode && localTrack ? localTrack : macState.track);
+      const isPlayingNow = () => (localMode ? !audio.paused : Boolean(macState.playing));
+      const posNowMs = () => {
+        if (localMode) return Math.round((audio.currentTime || 0) * 1000);
+        const base = macState.positionMs || 0;
+        if (!macState.playing || !lastStateStamp) return base;
+        return Math.min(macState.durationMs || base + 2000, base + (Date.now() - lastStateStamp));
+      };
+      const durNowMs = () => {
+        if (localMode) return Math.round((isFinite(audio.duration) ? audio.duration * 1000 : localTrack?.durationMs || 0));
+        return macState.durationMs || macState.track?.durationMs || 0;
+      };
+
+      const applyTheme = () => {
+        const root = document.documentElement;
+        root.dataset.theme = macState.dark === false ? 'light' : 'dark';
+        if (macState.ambientColor) root.style.setProperty('--accent', macState.ambientColor);
+        if (macState.accentColor) root.style.setProperty('--accent-2', macState.accentColor);
+        const themeMeta = $('meta-theme');
+        if (themeMeta) themeMeta.content = macState.dark === false ? '#f5f5f8' : '#0b0b0f';
+
+        const bgArt = $('bg-art');
+        const t = currentTrack();
+        if (t?.coverUrl) {
+          const src = apiUrl(t.coverUrl);
+          if (bgArt.dataset.src !== src) {
+            bgArt.dataset.src = src;
+            bgArt.style.backgroundImage = `url("${src.replace(/"/g, '%22')}")`;
+          }
+          bgArt.classList.add('has-art');
+        } else {
+          bgArt.dataset.src = '';
+          bgArt.classList.remove('has-art');
+        }
+      };
+
+      const updateStatus = () => {
+        const chip = $('status-chip');
+        const txt = $('status-text');
+        chip.classList.remove('online', 'local');
+        if (localMode) {
+          chip.classList.add('local');
+          txt.textContent = 'На iPhone';
+        } else if (wsOnline) {
+          chip.classList.add('online');
+          txt.textContent = 'Mac онлайн';
+        } else {
+          txt.textContent = 'Офлайн…';
+        }
+        $('handoff-label').textContent = localMode ? 'На Mac' : 'На iPhone';
+        $('btn-handoff').classList.toggle('active', localMode);
+      };
+
+      const setCover = (el, coverUrl, small = false) => {
+        if (coverUrl) {
+          const src = apiUrl(coverUrl);
+          if (el.dataset.src === src) return;
+          el.dataset.src = src;
+          el.innerHTML = `<img src="${esc(src)}" alt="" />`;
+        } else if (el.dataset.src !== 'none') {
+          el.dataset.src = 'none';
+          el.innerHTML = `<div class="art-empty" style="font-size:${small ? 26 : 64}px">♪</div>`;
+        }
+      };
+
+      const renderEq = () => {
+        const tog = $('btn-eq-toggle');
+        tog.textContent = macState.eqEnabled ? 'Вкл' : 'Выкл';
+        tog.classList.toggle('active', Boolean(macState.eqEnabled));
+        $('btn-open-eq').classList.toggle('active', Boolean(macState.eqEnabled));
+        $('eq-chips').innerHTML = EQ_PRESETS.map(
+          (p) => `<button class="chip${macState.eqPreset === p.id && macState.eqEnabled ? ' active' : ''}" data-eq="${p.id}">${p.label}</button>`
+        ).join('');
+      };
+
+      const renderQueue = () => {
+        const list = macState.queue || [];
+        $('queue-count').textContent = String(list.length);
+        if (!list.length) {
+          $('queue-list').innerHTML = '<div class="row-sub" style="padding:12px 0">Очередь пуста</div>';
+          return;
+        }
+        $('queue-list').innerHTML = list.slice(0, 40).map((t) => `
+          <button class="row${macState.track?.sid === t.sid ? ' current' : ''}" data-qsid="${esc(t.sid)}" data-qid="${esc(t.id)}">
+            <div class="row-art">${t.coverUrl ? `<img src="${esc(apiUrl(t.coverUrl))}" alt="" loading="lazy" />` : '♪'}</div>
+            <div class="row-meta">
+              <div class="row-title">${esc(t.title)}</div>
+              <div class="row-sub">${esc(t.artist)}</div>
+            </div>
+            <span class="row-sub" style="text-align:right">${fmt(t.durationMs)}</span>
+          </button>
+        `).join('');
+      };
+
+      const renderLyrics = () => {
+        const pane = $('lyrics-pane');
+        if (!parsedLyrics.lines.length) {
+          pane.innerHTML = '<div class="lyrics-empty">Текст для этого трека не найден.</div>';
+          lastActiveLyric = -1;
+          return;
+        }
+        pane.innerHTML = parsedLyrics.lines.map((line, i) => `
+          <button class="lyric-line${!parsedLyrics.synced ? ' near' : ''}" data-lidx="${i}" data-tms="${line.timeMs ?? ''}">${esc(line.text)}</button>
+        `).join('');
+        lastActiveLyric = -1;
+        updateLyricHighlight(true);
+      };
+
+      const updateLyricHighlight = (forceScroll = false) => {
+        if (!parsedLyrics.synced || !parsedLyrics.lines.length) return;
+        const pos = posNowMs();
+        let lo = 0, hi = parsedLyrics.lines.length - 1, best = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (parsedLyrics.lines[mid].timeMs <= pos) { best = mid; lo = mid + 1; } else { hi = mid - 1; }
+        }
+        if (best === lastActiveLyric && !forceScroll) return;
+        lastActiveLyric = best;
+        const buttons = $('lyrics-pane').querySelectorAll('.lyric-line');
+        buttons.forEach((b, i) => {
+          b.classList.toggle('active', i === best);
+          b.classList.toggle('near', Math.abs(i - best) === 1);
+        });
+        if (best >= 0 && buttons[best] && activeTab === 'stage') {
+          buttons[best].scrollIntoView({ block: 'center', behavior: forceScroll ? 'auto' : 'smooth' });
+        }
+      };
+
+      const fetchLyricsIfNeeded = async (track) => {
+        const sid = track?.sid || '';
+        if (!sid) {
+          lyricsSid = '';
+          parsedLyrics = { synced: false, lines: [] };
+          renderLyrics();
+          return;
+        }
+        if (sid === lyricsSid) return;
+        lyricsSid = sid;
+        try {
+          const res = await fetch(apiUrl(`/api/lyrics/${encodeURIComponent(sid)}`));
+          if (!res.ok) throw new Error('no');
+          const data = await res.json();
+          if (lyricsSid !== sid) return;
+          parsedLyrics = parseLrc(data.text || '');
+          renderLyrics();
+        } catch {
+          if (lyricsSid !== sid) return;
+          parsedLyrics = { synced: false, lines: [] };
+          renderLyrics();
+        }
+      };
+
+      const syncMediaSession = () => {
+        if (!('mediaSession' in navigator)) return;
+        const t = currentTrack();
+        if (!t || !localMode) return;
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: t.title || 'Phonon',
+            artist: t.artist || '',
+            album: t.album || '',
+            artwork: t.coverUrl ? [{ src: apiUrl(t.coverUrl), sizes: '512x512', type: 'image/jpeg' }] : [],
+          });
+          navigator.mediaSession.setActionHandler('play', () => audio.play().catch(() => {}));
+          navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+          navigator.mediaSession.setActionHandler('previoustrack', () => stepLocal(-1));
+          navigator.mediaSession.setActionHandler('nexttrack', () => stepLocal(1));
+          navigator.mediaSession.setActionHandler('seekto', (d) => {
+            if (typeof d.seekTime === 'number' && isFinite(d.seekTime)) audio.currentTime = d.seekTime;
+          });
+        } catch {}
+      };
+
+      const renderPlayer = () => {
+        applyTheme();
+        updateStatus();
+        const t = currentTrack();
+        const playing = isPlayingNow();
+        document.body.classList.toggle('is-playing', playing);
+
+        setCover($('r-cover'), t?.coverUrl || null, false);
+        setCover($('s-cover'), t?.coverUrl || null, true);
+
+        $('r-title').textContent = t?.title || 'Ничего не играет';
+        $('r-artist').textContent = t ? [t.artist, t.album].filter(Boolean).join(' — ') : 'Выбери трек в медиатеке';
+        $('s-title').textContent = t?.title || 'Phonon';
+        $('s-artist').textContent = t ? t.artist : 'Поверни iPhone для караоке';
+
+        $('ico-play').classList.toggle('hidden', playing);
+        $('ico-pause').classList.toggle('hidden', !playing);
+        $('s-ico-play').classList.toggle('hidden', playing);
+        $('s-ico-pause').classList.toggle('hidden', !playing);
+
+        $('btn-shuffle').classList.toggle('active', Boolean(macState.shuffle));
+        $('btn-repeat').classList.toggle('active', (macState.repeat || 'off') !== 'off');
+        $('btn-fav-cur').classList.toggle('active', Boolean(t?.favorite));
+        if (!playing) {
+          document.documentElement.style.setProperty('--bass', '0');
+          document.documentElement.style.setProperty('--energy', '0');
+          document.documentElement.style.setProperty('--kick', '0');
+        }
+        renderSleep();
+
+        if (!volDragging) {
+          const pct = Math.round((localMode ? audio.volume : macState.volume ?? 0.85) * 100);
+          $('vol-fill').style.width = `${pct}%`;
+        }
+
+        const dl = $('btn-save-cur');
+        if (t?.downloadUrl || t?.sid) {
+          dl.href = apiUrl(t.downloadUrl || `/api/stream/${t.sid}?download=1`);
+          dl.classList.remove('hidden');
+        } else {
+          dl.classList.add('hidden');
+        }
+
+        renderEq();
+        renderQueue();
+        void fetchLyricsIfNeeded(t);
+        renderTimeline();
+      };
+
+      const renderSleep = () => {
+        const btn = $('btn-sleep');
+        const lbl = $('sleep-label');
+        const end = macState.sleepEndAt;
+        if (end && end > Date.now()) {
+          const left = Math.ceil((end - Date.now()) / 1000);
+          lbl.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+          btn.classList.add('active');
+        } else {
+          lbl.textContent = 'Сон';
+          btn.classList.remove('active');
+        }
+      };
+
+      const triggerHeartBurst = () => {
+        const cover = $('r-cover');
+        let burst = cover.querySelector('.heart-burst');
+        if (!burst) {
+          burst = document.createElement('div');
+          burst.className = 'heart-burst';
+          burst.innerHTML = '<svg viewBox="0 0 24 24" width="76" height="76"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
+          cover.appendChild(burst);
+        }
+        burst.classList.remove('pop');
+        void burst.offsetWidth;
+        burst.classList.add('pop');
+        setTimeout(() => burst.classList.remove('pop'), 520);
+      };
+
+      const fireToggleFavorite = () => {
+        const t = currentTrack();
+        if (!t?.id) return;
+        sendCmd({ cmd: 'toggleFavorite', id: t.id });
+        if (!t.favorite) triggerHeartBurst();
+        showToast(t.favorite ? 'Убрано из избранного' : 'В избранном');
+      };
+
+      // Swipe left/right on cover to change track, double-tap to like.
+      (() => {
+        const cover = $('r-cover');
+        let startX = 0, startY = 0, dx = 0, dragging = false, lastTap = 0;
+        cover.addEventListener('pointerdown', (e) => {
+          startX = e.clientX;
+          startY = e.clientY;
+          dx = 0;
+          dragging = true;
+          cover.classList.add('swiping');
+        });
+        cover.addEventListener('pointermove', (e) => {
+          if (!dragging) return;
+          dx = e.clientX - startX;
+          const dy = e.clientY - startY;
+          if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+            cover.style.setProperty('--swipe-x', `${Math.max(-96, Math.min(96, dx * 0.7))}px`);
+          }
+        });
+        const finish = () => {
+          if (!dragging) return;
+          dragging = false;
+          cover.classList.remove('swiping');
+          cover.style.setProperty('--swipe-x', '0px');
+          if (dx < -58) {
+            handleNext();
+          } else if (dx > 58) {
+            handlePrev();
+          } else if (Math.abs(dx) < 10) {
+            const now = Date.now();
+            if (now - lastTap < 300) {
+              fireToggleFavorite();
+              lastTap = 0;
+            } else {
+              lastTap = now;
+            }
+          }
+        };
+        cover.addEventListener('pointerup', finish);
+        cover.addEventListener('pointercancel', finish);
+      })();
+
+      const renderTimeline = () => {
+        const pos = posNowMs();
+        const dur = durNowMs();
+        if (!seekDragging) {
+          const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
+          $('seek-fill').style.width = `${pct.toFixed(2)}%`;
+        }
+        $('r-cur').textContent = fmt(pos);
+        $('r-dur').textContent = fmt(dur);
+        updateLyricHighlight();
+      };
+
+      const bindSlider = (trackEl, fillEl, onDrag, onCommit) => {
+        let active = false;
+        const ratioFrom = (clientX) => {
+          const r = trackEl.getBoundingClientRect();
+          return Math.min(1, Math.max(0, (clientX - r.left) / (r.width || 1)));
+        };
+        const move = (e) => {
+          if (!active) return;
+          const x = e.touches ? e.touches[0].clientX : e.clientX;
+          const ratio = ratioFrom(x);
+          fillEl.style.width = `${(ratio * 100).toFixed(2)}%`;
+          onDrag(ratio);
+        };
+        const up = (e) => {
+          if (!active) return;
+          active = false;
+          trackEl.classList.remove('dragging');
+          const x = e.changedTouches ? e.changedTouches[0].clientX : e.clientX;
+          const ratio = ratioFrom(x);
+          fillEl.style.width = `${(ratio * 100).toFixed(2)}%`;
+          onCommit(ratio);
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+        };
+        trackEl.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          active = true;
+          trackEl.classList.add('dragging');
+          const ratio = ratioFrom(e.clientX);
+          fillEl.style.width = `${(ratio * 100).toFixed(2)}%`;
+          onDrag(ratio);
+          window.addEventListener('pointermove', move);
+          window.addEventListener('pointerup', up);
+          window.addEventListener('pointercancel', up);
+        });
+      };
+
+      bindSlider(
+        $('seek-track'),
+        $('seek-fill'),
+        (ratio) => {
+          seekDragging = true;
+          $('r-cur').textContent = fmt(ratio * durNowMs());
+        },
+        (ratio) => {
+          seekDragging = false;
+          const ms = Math.round(ratio * durNowMs());
+          if (localMode && isFinite(audio.duration)) audio.currentTime = ms / 1000;
+          else sendCmd({ cmd: 'seek', positionMs: ms });
+        },
+      );
+
+      bindSlider(
+        $('vol-track'),
+        $('vol-fill'),
+        (ratio) => {
+          volDragging = true;
+          if (localMode) audio.volume = ratio;
+        },
+        (ratio) => {
+          volDragging = false;
+          if (localMode) audio.volume = ratio;
+          else sendCmd({ cmd: 'volume', value: ratio });
+        },
+      );
+
+      const startLocalStream = async (track, startMs = 0) => {
+        if (!track?.sid) return;
+        if (!localMode) sendCmd({ cmd: 'pause' });
+        localMode = true;
+        localTrack = track;
+        const src = apiUrl(track.streamUrl || `/api/stream/${encodeURIComponent(track.sid)}`);
+        if (audio.dataset.sid !== track.sid) {
+          audio.dataset.sid = track.sid;
+          audio.src = src;
+        }
+        const seekStart = () => {
+          if (startMs > 500 && isFinite(audio.duration)) {
+            audio.currentTime = Math.min(audio.duration - 0.2, startMs / 1000);
+          }
+        };
+        if (audio.readyState >= 1) seekStart();
+        else audio.addEventListener('loadedmetadata', seekStart, { once: true });
+        try {
+          await audio.play();
+        } catch {
+          showToast('Нажми Play для запуска звука');
+        }
+        syncMediaSession();
+        renderPlayer();
+      };
+
+      const returnToMac = () => {
+        const resumeMs = Math.round((audio.currentTime || 0) * 1000);
+        const tr = localTrack;
+        audio.pause();
+        localMode = false;
+        localTrack = null;
+        if (tr?.id && macState.track?.id === tr.id) {
+          sendCmd({ cmd: 'seek', positionMs: resumeMs });
+          sendCmd({ cmd: 'play' });
+        } else if (tr?.id) {
+          sendCmd({ cmd: 'playTrack', id: tr.id });
+        }
+        renderPlayer();
+        showToast('Звук вернулся на Mac');
+      };
+
+      const stepLocal = (dir) => {
+        if (!libraryTracks.length || !localTrack) return;
+        const idx = libraryTracks.findIndex((t) => t.sid === localTrack.sid);
+        if (idx === -1) return;
+        void startLocalStream(libraryTracks[(idx + dir + libraryTracks.length) % libraryTracks.length], 0);
+      };
+
+      audio.addEventListener('play', renderPlayer);
+      audio.addEventListener('pause', renderPlayer);
+      audio.addEventListener('timeupdate', renderTimeline);
+      audio.addEventListener('ended', () => stepLocal(1));
+
+      const loadLibrary = async (q = '') => {
+        try {
+          const res = await fetch(apiUrl(`/api/library?q=${encodeURIComponent(q)}`));
+          if (res.status === 401) {
+            $('auth-wall').classList.remove('hidden');
+            return;
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          libraryTracks = data.tracks || [];
+          if (!libraryTracks.length) {
+            $('lib-list').innerHTML = '<div class="row-sub" style="padding:16px 0">Ничего не найдено</div>';
+            return;
+          }
+          $('lib-list').innerHTML = libraryTracks.slice(0, 250).map((t) => `
+            <div class="row${currentTrack()?.sid === t.sid ? ' current' : ''}" data-lsid="${esc(t.sid)}">
+              <div class="row-art">${t.coverUrl ? `<img src="${esc(apiUrl(t.coverUrl))}" alt="" loading="lazy" />` : '♪'}</div>
+              <div class="row-meta">
+                <div class="row-title">${esc(t.title)}</div>
+                <div class="row-sub">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
+              </div>
+              <a class="row-dl" href="${esc(apiUrl(t.downloadUrl))}" download aria-label="Скачать">
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
+              </a>
+            </div>
+          `).join('');
+        } catch {}
+      };
+
+      const connectWs = () => {
+        clearTimeout(reconnectTimer);
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${location.host}${apiUrl('/ws')}`);
+        ws.onopen = () => {
+          wsOnline = true;
+          updateStatus();
+          $('auth-wall').classList.add('hidden');
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'pulse') {
+              if (!localMode && macState.playing) {
+                const root = document.documentElement.style;
+                root.setProperty('--bass', String(msg.b || 0));
+                root.setProperty('--energy', String(msg.e || 0));
+                root.setProperty('--kick', String(msg.k || 0));
+              }
+            } else if (msg.type === 'state' && msg.data) {
+              macState = { ...macState, ...msg.data };
+              lastStateStamp = Date.now();
+              renderPlayer();
+            } else if (msg.type === 'import' && msg.data) {
+              const s = $('send-status');
+              s.textContent = msg.data.message || '';
+              s.classList.toggle('hidden', !msg.data.message);
+              if (msg.data.status === 'done') {
+                showToast(msg.data.message || 'Трек добавлен на Mac');
+                void loadLibrary($('lib-search').value.trim());
+              }
+            }
+          } catch {}
+        };
+        ws.onclose = () => {
+          wsOnline = false;
+          updateStatus();
+          reconnectTimer = setTimeout(connectWs, 1800);
+        };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+      };
+
+      const syncWakeLock = async () => {
+        if (!('wakeLock' in navigator)) return;
+        if (activeTab === 'stage' && document.visibilityState === 'visible') {
+          try { if (!wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+        } else if (wakeLock) {
+          try { await wakeLock.release(); } catch {}
+          wakeLock = null;
+        }
+      };
+
+      document.querySelectorAll('.tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          closeSheets();
+          activeTab = btn.dataset.tab;
+          document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
+          $('pane-remote').classList.toggle('active', activeTab === 'remote');
+          $('pane-lib').classList.toggle('active', activeTab === 'lib');
+          $('pane-stage').classList.toggle('active', activeTab === 'stage');
+          if (activeTab === 'lib' && !libraryTracks.length) void loadLibrary('');
+          if (activeTab === 'stage') updateLyricHighlight(true);
+          void syncWakeLock();
+        });
+      });
+
+      const handleToggle = () => {
+        if (localMode) {
+          if (audio.paused) audio.play().catch(() => {});
+          else audio.pause();
+        } else sendCmd({ cmd: 'toggle' });
+      };
+      const handlePrev = () => (localMode ? stepLocal(-1) : sendCmd({ cmd: 'prev' }));
+      const handleNext = () => (localMode ? stepLocal(1) : sendCmd({ cmd: 'next' }));
+
+      $('btn-play').addEventListener('click', handleToggle);
+      $('s-play').addEventListener('click', handleToggle);
+      $('btn-prev').addEventListener('click', handlePrev);
+      $('s-prev').addEventListener('click', handlePrev);
+      $('btn-next').addEventListener('click', handleNext);
+      $('s-next').addEventListener('click', handleNext);
+      $('btn-shuffle').addEventListener('click', () => sendCmd({ cmd: 'shuffle' }));
+      $('btn-repeat').addEventListener('click', () => sendCmd({ cmd: 'repeat' }));
+
+      $('btn-handoff').addEventListener('click', () => {
+        if (localMode) returnToMac();
+        else if (macState.track) void startLocalStream(macState.track, posNowMs());
+        else showToast('Сначала включи трек');
+      });
+
+      $('btn-open-eq').addEventListener('click', () => openSheet('sheet-eq'));
+      $('btn-open-queue').addEventListener('click', () => openSheet('sheet-queue'));
+      $('btn-sleep').addEventListener('click', () => openSheet('sheet-sleep'));
+      $('btn-fav-cur').addEventListener('click', fireToggleFavorite);
+      $('btn-sleep-off').addEventListener('click', () => {
+        sendCmd({ cmd: 'setSleepTimer', minutes: 0 });
+        closeSheets();
+        showToast('Таймер сна выключен');
+      });
+      document.querySelectorAll('[data-sleep]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const min = Number(btn.dataset.sleep);
+          sendCmd({ cmd: 'setSleepTimer', minutes: min });
+          closeSheets();
+          showToast(`Усну через ${min} мин`);
+        });
+      });
+      $('btn-eq-toggle').addEventListener('click', () => sendCmd({ cmd: 'toggleEq' }));
+      $('eq-chips').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-eq]');
+        if (btn) sendCmd({ cmd: 'setEqPreset', preset: btn.dataset.eq });
+      });
+
+      $('queue-list').addEventListener('click', (e) => {
+        const row = e.target.closest('[data-qid]');
+        if (!row) return;
+        closeSheets();
+        if (localMode) {
+          const hit = (macState.queue || []).find((t) => t.sid === row.dataset.qsid);
+          if (hit) void startLocalStream(hit, 0);
+        } else sendCmd({ cmd: 'jumpQueue', id: row.dataset.qid });
+      });
+
+      $('mode-mac').addEventListener('click', () => {
+        libMode = 'mac';
+        $('mode-mac').classList.add('active');
+        $('mode-phone').classList.remove('active');
+      });
+      $('mode-phone').addEventListener('click', () => {
+        libMode = 'phone';
+        $('mode-phone').classList.add('active');
+        $('mode-mac').classList.remove('active');
+      });
+
+      let searchTimer = 0;
+      $('lib-search').addEventListener('input', (e) => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => void loadLibrary(e.target.value.trim()), 180);
+      });
+
+      $('lib-list').addEventListener('click', (e) => {
+        if (e.target.closest('a')) return;
+        const row = e.target.closest('[data-lsid]');
+        if (!row) return;
+        const track = libraryTracks.find((t) => t.sid === row.dataset.lsid);
+        if (!track) return;
+        if (libMode === 'phone' || localMode) {
+          void startLocalStream(track, 0);
+          showToast(`На iPhone: ${track.title}`);
+        } else {
+          sendCmd({ cmd: 'playTrack', id: track.id });
+          showToast(`На Mac: ${track.title}`);
+        }
+      });
+
+      $('send-go').addEventListener('click', async () => {
+        const url = $('send-url').value.trim();
+        if (!url) return;
+        const s = $('send-status');
+        s.textContent = 'Отправляю на Mac…';
+        s.classList.remove('hidden');
+        try {
+          const res = await fetch(apiUrl('/api/import'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url, playNow: false }),
+          });
+          if (res.status === 401) {
+            $('auth-wall').classList.remove('hidden');
+            return;
+          }
+          if (!res.ok) throw new Error();
+          $('send-url').value = '';
+          s.textContent = 'Скачивается на Mac…';
+          showToast('Ссылка улетела на Mac');
+        } catch {
+          s.textContent = 'Ошибка отправки';
+        }
+      });
+
+      $('lyrics-pane').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-tms]');
+        if (!btn || !btn.dataset.tms) return;
+        const ms = Number(btn.dataset.tms);
+        if (!isFinite(ms)) return;
+        if (localMode && isFinite(audio.duration)) audio.currentTime = ms / 1000;
+        else sendCmd({ cmd: 'seek', positionMs: ms });
+      });
+
+      document.addEventListener('visibilitychange', () => void syncWakeLock());
+
+      setInterval(() => {
+        if (!localMode && macState.playing) renderTimeline();
+        if (macState.sleepEndAt) renderSleep();
+      }, 250);
+
+      (async () => {
+        try {
+          const res = await fetch(apiUrl('/api/state'));
+          if (res.status === 401) {
+            $('auth-wall').classList.remove('hidden');
+            return;
+          }
+          const data = await res.json();
+          if (data.state) {
+            macState = { ...macState, ...data.state };
+            lastStateStamp = Date.now();
+          }
+        } catch {}
+        renderPlayer();
+        connectWs();
+        void loadLibrary('');
+      })();
+    })();
+  </script>
+</body>
+</html>

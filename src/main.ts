@@ -22,6 +22,8 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 
 import { currentAmbientAccent, currentAmbientColor, onAmbientChange, setAmbient } from './ambient';
 import {
+  type CompanionCommand,
+  type CompanionStatus,
   type DepProgress,
   type DownloaderStatus,
   type DuplicateMode,
@@ -37,6 +39,13 @@ import {
   type VizMode,
   api,
 } from './api';
+import {
+  isAirdropCompatEnabled,
+  isClipboardWatchEnabled,
+  matchMusicUrl,
+  openCompanionModal,
+  refreshCompanionModalIfOpen,
+} from './companion';
 import { EQ_PRESETS } from './eq';
 import {
   type ParsedLyrics,
@@ -132,6 +141,7 @@ interface AppState {
   statsRange: StatsRange;
   statsLoading: boolean;
   downloader: DownloaderStatus | null;
+  companion: CompanionStatus | null;
   appVersion: string;
   npOpen: boolean;
   npTab: 'queue' | 'lyrics';
@@ -202,6 +212,7 @@ const state: AppState = {
     SAVED_STATS_RANGE && ['7d', '30d', 'all'].includes(SAVED_STATS_RANGE) ? SAVED_STATS_RANGE : '30d',
   statsLoading: false,
   downloader: null,
+  companion: null,
   appVersion: '0.1.0',
   npOpen: false,
   npTab: 'queue',
@@ -383,6 +394,7 @@ function shell(): void {
               ${icon('search')}<span>Команды</span><kbd>⌘K</kbd>
             </button>
             <button class="icon-button" id="top-import" data-act="open-import" title="Скачать с YouTube / Spotify / Яндекс">${icon('cloud_download')}</button>
+            <button class="icon-button" id="top-connect" data-act="open-companion" title="iPhone Companion / QR / Share Sheet">${icon('devices')}</button>
             <button class="icon-button" id="top-theme" data-act="toggle-theme" title="Сменить тему"></button>
             <button class="icon-button" id="top-rescan" data-act="rescan" title="Обновить библиотеку">${icon('refresh')}</button>
           </div>
@@ -495,6 +507,7 @@ function ctx(): Ctx {
     scanTotal: state.scanTotal,
     loading: state.loading,
     downloader: state.downloader,
+    companion: state.companion,
     appVersion: state.appVersion,
     stats: state.stats,
     statsRange: state.statsRange,
@@ -619,6 +632,282 @@ function activeSeed(): string {
 function syncTheme(): void {
   applyTheme(activeSeed(), state.settings.mode);
   syncVibe();
+  pushCompanionState(true);
+}
+
+// ---------------------------------------------------------------------------
+// iPhone Companion / AirDrop / Universal Clipboard
+// ---------------------------------------------------------------------------
+
+let lastCompPushMs = 0;
+let lastCompPulseMs = 0;
+let sleepEndAt: number | null = null;
+let sleepOrigVol: number | null = null;
+let sleepTimerId = 0;
+let lastClipOffered = '';
+let lastClipCheckMs = 0;
+let clipCheckBusy = false;
+
+function stopSleepTimer(restoreVol = false): void {
+  if (sleepTimerId) {
+    window.clearInterval(sleepTimerId);
+    sleepTimerId = 0;
+  }
+  sleepEndAt = null;
+  if (restoreVol && sleepOrigVol !== null) {
+    player.setVolume(sleepOrigVol);
+    state.settings.volume = sleepOrigVol;
+    persistSettings();
+    renderPlayerBar();
+    if (state.npOpen) renderNowPlaying();
+  }
+  sleepOrigVol = null;
+  pushCompanionState(true);
+}
+
+function setSleepTimer(minutes: number): void {
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    stopSleepTimer(true);
+    snackbar('Таймер сна выключен');
+    return;
+  }
+  if (sleepOrigVol === null) sleepOrigVol = player.volume;
+  sleepEndAt = Date.now() + Math.round(minutes) * 60_000;
+  if (sleepTimerId) window.clearInterval(sleepTimerId);
+  sleepTimerId = window.setInterval(() => {
+    if (!sleepEndAt) {
+      stopSleepTimer(false);
+      return;
+    }
+    const leftMs = sleepEndAt - Date.now();
+    if (leftMs <= 0) {
+      const restore = sleepOrigVol;
+      player.pause();
+      sleepTimerId && window.clearInterval(sleepTimerId);
+      sleepTimerId = 0;
+      sleepEndAt = null;
+      sleepOrigVol = null;
+      if (restore !== null) {
+        // Restore volume after pausing so the next listen isn't silent.
+        window.setTimeout(() => {
+          player.setVolume(restore);
+          state.settings.volume = restore;
+          persistSettings();
+          renderPlayerBar();
+          pushCompanionState(true);
+        }, 350);
+      }
+      snackbar('Таймер сна: музыка на паузе');
+      pushCompanionState(true);
+      return;
+    }
+    const fadeWindow = 12_000;
+    if (leftMs <= fadeWindow && sleepOrigVol !== null) {
+      const ratio = Math.max(0, leftMs / fadeWindow);
+      player.setVolume(sleepOrigVol * ratio);
+    }
+  }, 400);
+  snackbar(`Таймер сна: ${Math.round(minutes)} мин`);
+  pushCompanionState(true);
+}
+
+function syncConnectBtn(): void {
+  const btn = document.getElementById('top-connect');
+  if (!btn) return;
+  const on = Boolean(state.companion?.running);
+  const clients = state.companion?.clients ?? 0;
+  btn.classList.toggle('is-on', on);
+  btn.classList.toggle('has-clients', on && clients > 0);
+  btn.title = on
+    ? clients > 0
+      ? `iPhone подключён (${clients}) — открыть QR и настройки`
+      : `Companion активен (${state.companion?.ip}:${state.companion?.port})`
+    : 'iPhone Companion / QR / Share Sheet';
+}
+
+function companionTrackPayload(track: Track): Record<string, unknown> {
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    durationMs: track.durationMs,
+    codec: track.codec,
+    bitrate: track.bitrate,
+    favorite: Boolean(track.favorite),
+    hasCover: Boolean(track.cover),
+  };
+}
+
+function pushCompanionState(force = false): void {
+  if (!state.companion?.running) return;
+  const now = performance.now();
+  if (!force && now - lastCompPushMs < 350) return;
+  lastCompPushMs = now;
+  const cur = player.current;
+  const payload: Record<string, unknown> = {
+    playing: player.playing,
+    positionMs: Math.round(player.position),
+    durationMs: Math.round(player.duration || cur?.durationMs || 0),
+    volume: player.volume,
+    shuffle: player.shuffle,
+    repeat: player.repeat,
+    eqEnabled: state.settings.eqEnabled,
+    eqPreset: state.settings.eqPreset,
+    ambientColor: activeSeed(),
+    accentColor: (state.settings.chameleon && currentAmbientAccent()) || activeSeed(),
+    dark: isDarkNow(state.settings.mode),
+    sleepEndAt,
+    track: cur ? companionTrackPayload(cur) : null,
+    queue: player.orderedQueue.slice(0, 40).map(companionTrackPayload),
+  };
+  void api.companionSyncState(payload).catch(() => {});
+}
+
+function handleCompanionCommand(cmd: CompanionCommand): void {
+  switch (cmd.cmd) {
+    case 'toggle':
+      player.toggle();
+      break;
+    case 'play':
+      player.play();
+      break;
+    case 'pause':
+      player.pause();
+      break;
+    case 'next':
+      player.next(false);
+      break;
+    case 'prev':
+      player.previous();
+      break;
+    case 'seek':
+      if (typeof cmd.positionMs === 'number' && Number.isFinite(cmd.positionMs)) {
+        player.seek(Math.max(0, cmd.positionMs));
+        pushCompanionState(true);
+      }
+      break;
+    case 'volume':
+      if (typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
+        const v = Math.min(1, Math.max(0, cmd.value));
+        player.setVolume(v);
+        state.settings.volume = v;
+        persistSettings();
+        renderPlayerBar();
+        if (state.npOpen) renderNowPlaying();
+        pushCompanionState(true);
+      }
+      break;
+    case 'shuffle': {
+      const next = !player.shuffle;
+      player.setShuffle(next);
+      state.settings.shuffle = next;
+      persistSettings();
+      renderPlayerBar();
+      if (state.npOpen) renderNowPlaying();
+      pushCompanionState(true);
+      break;
+    }
+    case 'repeat': {
+      const mode = player.cycleRepeat();
+      state.settings.repeat = mode;
+      persistSettings();
+      renderPlayerBar();
+      if (state.npOpen) renderNowPlaying();
+      pushCompanionState(true);
+      break;
+    }
+    case 'playTrack':
+      if (cmd.id) {
+        const idx = state.tracks.findIndex((t) => t.id === cmd.id);
+        if (idx !== -1) player.setQueue(state.tracks, idx, true);
+      }
+      break;
+    case 'jumpQueue':
+      if (cmd.id) player.jumpTo(cmd.id);
+      break;
+    case 'toggleEq':
+      state.settings.eqEnabled = !state.settings.eqEnabled;
+      syncDspUi();
+      break;
+    case 'setEqPreset': {
+      const preset = EQ_PRESETS.find((item) => item.id === cmd.preset);
+      if (preset) {
+        state.settings.eqEnabled = true;
+        state.settings.eqPreset = preset.id;
+        state.settings.eqGains = [...preset.gains];
+        syncDspUi();
+      }
+      break;
+    }
+    case 'toggleFavorite': {
+      const targetId = cmd.id || player.current?.id;
+      if (targetId) void toggleFavorite(targetId);
+      break;
+    }
+    case 'setSleepTimer': {
+      setSleepTimer(Number(cmd.minutes ?? 0));
+      break;
+    }
+  }
+}
+
+function showCompanionModal(): void {
+  void openCompanionModal({
+    getStatus: () => state.companion,
+    onStatusChange: (next) => {
+      state.companion = next;
+      syncConnectBtn();
+      if (state.view.kind === 'settings') renderView(false);
+      if (next.running) pushCompanionState(true);
+    },
+    isMac: IS_MAC,
+  });
+}
+
+async function sendToAirdrop(paths: string[], label: string): Promise<void> {
+  if (!paths.length) return;
+  const convert = isAirdropCompatEnabled();
+  snackbar(paths.length > 1 ? `Готовлю ${paths.length} треков для AirDrop…` : `Готовлю «${label}» для AirDrop…`);
+  try {
+    const res = await api.airdropSend(paths, convert);
+    const note = res.transcodedCount > 0 ? ` (сконвертировано в M4A: ${res.transcodedCount})` : '';
+    snackbar(`AirDrop открыт: ${res.sentCount}${note}`);
+  } catch (err) {
+    snackbar(`AirDrop: ${String(err)}`);
+  }
+}
+
+async function checkUniversalClipboard(manual = false): Promise<void> {
+  if (!manual && !isClipboardWatchEnabled()) return;
+  if (clipCheckBusy) return;
+  const now = Date.now();
+  if (!manual && now - lastClipCheckMs < 2500) return;
+  lastClipCheckMs = now;
+  clipCheckBusy = true;
+  try {
+    let raw = '';
+    if (IS_MAC) {
+      raw = await api.readClipboardText().catch(() => '');
+    }
+    if (!raw && (manual || document.hasFocus())) {
+      raw = await navigator.clipboard.readText().catch(() => '');
+    }
+    const match = matchMusicUrl(raw);
+    if (!match) {
+      if (manual) snackbar('В буфере нет музыкальной ссылки');
+      return;
+    }
+    if (!manual && match.url === lastClipOffered) return;
+    lastClipOffered = match.url;
+    snackbar(`Ссылка из буфера (${match.label})`, 'Скачать', () => {
+      importLinkInput = match.url;
+      importActiveTab = 'link';
+      void openImportFlow();
+    });
+  } finally {
+    clipCheckBusy = false;
+  }
 }
 
 let vibeStopTimer = 0;
@@ -700,6 +989,7 @@ function renderView(
     renderRail();
     renderTopbar();
     refreshAmbient();
+    pushCompanionState(true);
     requestAnimationFrame(syncScrollMask);
   };
 
@@ -1423,6 +1713,7 @@ function openNowPlaying(): void {
   state.npOpen = true;
   renderNowPlaying();
   refreshAmbient();
+  pushCompanionState(true);
   syncVibe();
 }
 
@@ -1432,6 +1723,7 @@ function closeNowPlaying(): void {
   document.getElementById('np')?.classList.remove('open');
   vibe.stop();
   refreshAmbient();
+  pushCompanionState(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1667,6 +1959,7 @@ async function toggleFavorite(id: string): Promise<void> {
     renderView();
     renderPlayerBar();
     if (state.npOpen) renderNowPlaying();
+    pushCompanionState(true);
   } catch (error) {
     console.error(error);
     snackbar('Не удалось обновить избранное');
@@ -1833,6 +2126,7 @@ function syncDspUi(): void {
   player.setNormalize(state.settings.normalize);
   persistSettings();
   renderEqPopover();
+  pushCompanionState(true);
   if (state.view.kind === 'settings') renderView();
   if (state.npOpen) syncNowPlayingControls();
   document.querySelectorAll<HTMLElement>('[data-act="toggle-eq-pop"]').forEach((btn) => {
@@ -1850,6 +2144,7 @@ function mergeUpdatedTracks(updatedList: Track[]): void {
   renderPlayerBar();
   if (state.npOpen) renderNowPlaying(true);
   refreshAmbient();
+  pushCompanionState(true);
 }
 
 function mountCustomDialog(
@@ -2290,6 +2585,30 @@ function triggerPalette(): void {
         run: () => void openImportFlow(),
       },
       {
+        id: 'companion',
+        label: 'iPhone Companion (QR-пульт, стрим, караоке)…',
+        icon: 'devices',
+        run: () => showCompanionModal(),
+      },
+      ...(IS_MAC && player.current
+        ? [
+            {
+              id: 'airdrop-current',
+              label: `AirDrop: «${player.current.title}»`,
+              icon: 'ios_share',
+              run: () => {
+                if (player.current) void sendToAirdrop([player.current.path], player.current.title);
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'check-clip',
+        label: 'Проверить ссылку в буфере обмена (iPhone)',
+        icon: 'link',
+        run: () => void checkUniversalClipboard(true),
+      },
+      {
         id: 'deps-setup',
         label: 'Компоненты загрузки (yt-dlp / FFmpeg / Deno)…',
         icon: 'downloading',
@@ -2337,6 +2656,7 @@ function trackMenu(trackId: string, x: number, y: number): void {
       <div class="menu-sep"></div>
       <button class="menu-item" data-act="edit-tags" data-id="${esc(track.id)}">${icon('edit')}Исправить теги…</button>
       <button class="menu-item" data-act="open-artist" data-value="${esc(track.artist)}">${icon('person')}К исполнителю</button>
+      ${IS_MAC ? `<button class="menu-item" data-act="airdrop-track" data-id="${esc(track.id)}">${icon('ios_share')}Отправить на iPhone (AirDrop)</button>` : ''}
       <button class="menu-item" data-act="reveal" data-path="${esc(track.path)}">${icon('folder_open')}Показать в Finder</button>
     `,
   );
@@ -2621,6 +2941,7 @@ document.addEventListener('click', (event) => {
           <button class="menu-item" data-act="play-album" data-id="${album.id}">${icon('play_arrow')}Слушать альбом</button>
           <button class="menu-item" data-act="shuffle-album" data-id="${album.id}">${icon('shuffle')}Перемешать</button>
           <button class="menu-item" data-act="batch-album-artist" data-id="${album.id}">${icon('edit')}Исправить исполнителя…</button>
+          ${IS_MAC ? `<button class="menu-item" data-act="airdrop-album" data-id="${album.id}">${icon('ios_share')}Отправить альбом на iPhone (AirDrop)</button>` : ''}
           ${first ? `<div class="menu-sep"></div><button class="menu-item" data-act="reveal" data-path="${esc(first.path)}">${icon('folder_open')}Показать в Finder</button>` : ''}
         `,
       );
@@ -2633,6 +2954,7 @@ document.addEventListener('click', (event) => {
         rect.bottom + 6,
         `
           <button class="menu-item" data-act="rename-playlist" data-id="${id}">${icon('edit')}Переименовать</button>
+          ${IS_MAC ? `<button class="menu-item" data-act="airdrop-playlist" data-id="${id}">${icon('ios_share')}Отправить плейлист на iPhone (AirDrop)</button>` : ''}
           <button class="menu-item" data-act="export-m3u" data-id="${id}">${icon('ios_share')}Экспорт .m3u8</button>
           <div class="menu-sep"></div>
           <button class="menu-item danger" data-act="delete-playlist" data-id="${id}">${icon('delete')}Удалить плейлист</button>
@@ -2901,6 +3223,41 @@ document.addEventListener('click', (event) => {
     case 'open-import':
       void openImportFlow();
       break;
+
+    case 'open-companion':
+      showCompanionModal();
+      break;
+
+    case 'check-clipboard':
+      void checkUniversalClipboard(true);
+      break;
+
+    case 'airdrop-track': {
+      closeMenu();
+      const track = state.tracks.find((item) => item.id === id);
+      if (track) void sendToAirdrop([track.path], track.title);
+      break;
+    }
+
+    case 'airdrop-album': {
+      closeMenu();
+      const album = state.albums.find((item) => item.id === id);
+      if (album) {
+        const paths = albumTracks(album).map((t) => t.path);
+        void sendToAirdrop(paths, album.title);
+      }
+      break;
+    }
+
+    case 'airdrop-playlist': {
+      closeMenu();
+      const playlist = state.playlists.find((item) => item.id === id);
+      if (playlist) {
+        const paths = playlistTracks(playlist, state.tracks).map((t) => t.path);
+        void sendToAirdrop(paths, playlist.name);
+      }
+      break;
+    }
 
     case 'open-deps-setup':
       void openDepsSetupFlow();
@@ -3192,6 +3549,7 @@ player.on('track', () => {
   if (state.view.kind === 'home') renderView();
   else syncPlayingRows();
   refreshAmbient();
+  pushCompanionState(true);
 
   const track = player.current;
   if (!track) {
@@ -3224,6 +3582,7 @@ player.on('queue', () => {
     npTrackId = null;
     npQueueSig = '';
   }
+  pushCompanionState(true);
 });
 
 function resetAmbientPulse(): void {
@@ -3240,6 +3599,7 @@ player.on('state', () => {
     vibe.setAudio(0, 0, false, 0);
     resetAmbientPulse();
   }
+  pushCompanionState(true);
   playingEqDirty = true;
   getPlayingEqs().forEach((eq) => {
     eq.classList.toggle('paused', !player.playing);
@@ -3255,6 +3615,7 @@ player.on('state', () => {
 player.on('time', () => {
   updateTime();
   updateLyricsHighlight();
+  pushCompanionState(false);
 });
 
 player.on('audio', (metrics) => {
@@ -3262,6 +3623,14 @@ player.on('audio', (metrics) => {
 
   const live = player.graphActive && player.playing;
   if (!live) return;
+
+  if (state.companion?.running && state.companion.clients > 0) {
+    const pNow = performance.now();
+    if (pNow - lastCompPulseMs >= 80) {
+      lastCompPulseMs = pNow;
+      void api.companionSyncPulse(metrics.bass, metrics.energy, metrics.kick).catch(() => {});
+    }
+  }
 
   if (!state.npOpen && document.documentElement.classList.contains('ambient-on')) {
     const amb = document.getElementById('ambient');
@@ -3318,6 +3687,7 @@ player.on('error', () => {
 // switch, or returning from another app; re-arm it on the next user activity.
 window.addEventListener('focus', () => {
   player.resumeAudio();
+  void checkUniversalClipboard(false);
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -4921,6 +5291,49 @@ async function boot(): Promise<void> {
       if (state.view.kind === 'settings') renderView(false);
       if (!st.allReady && localStorage.getItem('phonon.depsSkipped') !== '1') {
         void openDepsSetupFlow({ firstRun: true });
+      }
+    });
+
+    void api.companionStatus().then((st) => {
+      state.companion = st;
+      syncConnectBtn();
+      if (state.view.kind === 'settings') renderView(false);
+      if (st.running) pushCompanionState(true);
+    }).catch(() => {});
+
+    void api.onCompanionCommand((cmd) => {
+      handleCompanionCommand(cmd);
+    });
+    void api.onCompanionClients((count) => {
+      if (state.companion) {
+        state.companion = { ...state.companion, clients: count };
+        syncConnectBtn();
+        refreshCompanionModalIfOpen(state.companion);
+        if (state.view.kind === 'settings') renderView(false);
+      }
+      if (count > 0) pushCompanionState(true);
+    });
+    void api.onCompanionImported((ev) => {
+      applySnapshot(ev.snapshot);
+      if (ev.importedTracks.length > 0) {
+        if (ev.playNow) {
+          player.setQueue(ev.importedTracks, 0, true);
+          snackbar(`С iPhone: играет «${ev.importedTracks[0].title}»`);
+        } else {
+          snackbar(`С iPhone: скачано треков — ${ev.importedTracks.length}`, 'Слушать', () => {
+            player.setQueue(ev.importedTracks, 0, true);
+          });
+        }
+      }
+    });
+    void api.onCompanionImportStatus((info) => {
+      if (state.companion) {
+        state.companion = { ...state.companion, lastImport: info };
+      }
+      if (info.status === 'running') {
+        snackbar('Загрузка ссылки с iPhone…');
+      } else if (info.status === 'error') {
+        snackbar(`Импорт с iPhone: ${info.message}`);
       }
     });
 

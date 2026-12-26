@@ -1,4 +1,4 @@
-import type { DownloaderStatus, ListeningStats, Playlist, Settings, Track } from './api';
+import type { CompanionStatus, DownloaderStatus, ListeningStats, Playlist, Settings, Track } from './api';
 import { EQ_LABELS, EQ_PRESETS } from './eq';
 import { SEEDS } from './theme';
 import { coverArt, esc, fmtDuration, fmtLong, icon, pluralize } from './ui';
@@ -202,6 +202,7 @@ export interface Ctx {
   scanTotal: number;
   loading: boolean;
   downloader: DownloaderStatus | null;
+  companion: CompanionStatus | null;
   appVersion: string;
   updater: UpdaterState;
   currentId: string | null;
@@ -1632,6 +1633,32 @@ export function settingsView(ctx: Ctx): string {
                 <md-icon slot="icon">${st.allReady ? 'tune' : 'download'}</md-icon>
                 ${st.allReady ? 'Проверить / Обновить' : 'Установить недостающие'}
               </md-filled-tonal-button>
+            </div>`;
+        })()}
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">${icon('devices')}<span class="panel-title">iPhone и устройства</span></div>
+        <p class="panel-desc">Пульт по QR, стрим в Safari, горизонтальный караоке-экран, AirDrop и загрузка ссылок с iPhone.</p>
+        ${(() => {
+          const c = ctx.companion;
+          const statusLine = c?.running
+            ? `Активен · ${c.ip}:${c.port}${c.clients ? ` · подключено: ${c.clients}` : ''}`
+            : 'Сервер выключен (запускается только по кнопке или автозапуску)';
+          return `
+            <div class="deps-plat-row">
+              <span class="deps-os-pill ${c?.running ? 'comp-os-on' : ''}">${c?.running ? 'Онлайн' : 'Офлайн'}</span>
+              <span class="ts-body-small muted truncate">${esc(statusLine)}</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+              <md-filled-tonal-button data-act="open-companion">
+                <md-icon slot="icon">qr_code_2</md-icon>
+                QR и подключение
+              </md-filled-tonal-button>
+              <md-outlined-button data-act="check-clipboard">
+                <md-icon slot="icon">link</md-icon>
+                Из буфера
+              </md-outlined-button>
             </div>`;
         })()}
       </section>
